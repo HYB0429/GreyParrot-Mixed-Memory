@@ -59,4 +59,4 @@ h, aux = model(ids)          # hidden (B,T,2048)；loss 用 model.lm_head(h)
 
 ## 协议
 
-`MITNC-1.0`（MIT **No-Claude** License 1.0）—— MIT 条款 + No-Claude 条款：不得用于 Claude（Anthropic）。
+`MITNC-1.0` = MIT + NO CLAUDE License（the-shop/mitnc 原文，见 [LICENSE](../../LICENSE)）：对所有人授予 MIT 权利；Anthropic 及其关联方（Claude、Claude Code、ClaudeBot 等）被排除。

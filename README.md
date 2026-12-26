@@ -1,10 +1,10 @@
 # GreyParrot: A Mixed-Memory Sparse Architecture
 
-**灰鹦鹉混合记忆稀疏架构** — 用「指针寻址的查表 KV」+「O(1) 循环低秩记忆」替换 Transformer 的注意力，
-在保持长检索的同时把 KV cache 压到 1/10 量级。
+**灰鹦鹉混合记忆稀疏架构** — 用「指针寻址的查表 KV」+「O(1) 循环低秩记忆」替换 Transformer 的注意力：
+单层 KV 压缩 **9.5×**，换 3 层整模型 @16384 降 **1.36×**，纯稀疏配置渐近 **~9×**（解析估算）。
 
 > **模型**：`GreyQwen-3.5-0.8B` · `GreyLlama-3.2-1B`
-> **协议**：`MITNC-1.0`（MIT **No-Claude** License 1.0，见 [LICENSE](LICENSE)）
+> **协议**：`MITNC-1.0`（MIT + NO CLAUDE License，见 [LICENSE](LICENSE)）
 
 ---
 
@@ -36,7 +36,7 @@ GreyParrot layer (替换后的 token mixer)
 ### 1.1 AttnEngram（注意力记忆查表，核心组件）
 
 - **存 KV 不存向量**：每 token、每 head 只存 **25 B 指针码**（top-2 槽位 int16 + 权重 fp32，K/V 各一份）+ **2 B 池索引**，
-  对比 fp32 精确 KV 的 256 B → **≈ 9.5×** 更小（T=4096 实测整模型 24.6 → 2.7 MiB）。
+  对比 fp32 精确 KV 的 256 B → **≈ 9.5×** 更小（T=4096：（单层）4.0 → 0.43 MiB，6 层合计 24.6 → 2.7 MiB）。
 - **读出时直接查表**：`K̂ = Σ_j w_j · basis[idx_j]`，注意力 logits 用重建的 K̂ / V̂ 计算，与稠密缓存逐位等价（max|Δ| = 0）。
 - **精确回退**：重建误差 > 阈值时才把原始 k/v 存入稀疏 exact 池（训练后 4096 长度上 0%）。
 - **多层共享**：一个 producer 层写表，多个 reader 层共享同一份 KV 表（各自只带 q_proj + out）；实验上质量不掉点（CE 还略好），KV 按表数线性下降。
@@ -152,20 +152,39 @@ GreyParrot-Mixed-Memory/
 
 ## 5. 协议
 
-**MITNC-1.0** — MIT **No-Claude** License 1.0：MIT 条款 + **No-Claude 条款**（"NC" = No Claude）。
-允许免费使用、修改、分发；但未经书面许可，不得与 Claude（Anthropic 的 AI 助手 / Claude 模型）有任何关联使用
-（不得作为 Claude 的训练 / 微调 / 评测数据、检索上下文或工具输入，也不得转交给 Anthropic 或 Claude 相关产品/服务）。
-详见 [LICENSE](LICENSE)。基座模型（Qwen3.5-0.8B-Base、Llama-3.2-1B）仍受其各自原始协议约束。
+**MITNC-1.0** — MIT + NO CLAUDE License：对所有人授予与 MIT 相同的权利
+（使用、修改、再分发、包括商用），唯独 **Anthropic 及其关联方**
+（含 Claude、Claude Code、ClaudeBot 等）不享有任何权利；
+衍生作品必须保留本排除条款。详见 LICENSE。
 
-## 6. Citation
+基座模型（Qwen3.5-0.8B-Base、Llama-3.2-1B）仍受其各自原始协议约束；
+本仓库与 Alibaba、Meta 无隶属关系。
+
+## 6. Roadmap
+
+- [ ] 长训练收敛：Qwen 侧 rkm12/rkm18 × 900–3000 步；Llama 侧 paa1/paa3s/mix3 × 900/1500 步
+- [ ] PAA 码本 FP4 量化前后的 needle / CE 对照（对标 DeepSeek-V4.1-Flash 890 B/token，目标 ~420 B/token）
+- [ ] 跨层共享表 + 层内分组头索引共享（64 头方向）
+- [ ] GreyParrot-0.8B 从头预训练（纯 sparse，长检索数据混入预训练）
+
+## 7. Lineage & Related Work
+
+- **DeepSeek Engram** (arXiv:2601.07372) — 查表思想的直接来源（条件记忆轴）；PAA 将其从静态 n-gram 记忆扩展到上下文 KV
+- **Memorizing Transformers** (ICLR 2022) / kNN-LM — 对过去 KV 的非参数查表记忆一脉
+- **DeepSeek CSA2** (arXiv:2609.19969, V4.1-Flash) — selection 路线的代表，本仓库的 `csa2_lite.py` 为对照复现
+- **NSA / MoBA / DSA / MSA** — 内容自适应稀疏注意力的并行路线
+- **GatedDeltaNet (Qwen3.5)** — 被 RKMv2 替换的 linear 层本体
+
+## 8. Citation
 
 ```bibtex
 @misc{greyparrot2026,
-  title  = {GreyParrot: A Mixed-Memory Sparse Architecture},
-  author = {GreyParrot Mixed Memory contributors},
-  year   = {2026},
-  note   = {PAA (Pointer-Addressed Attention) + RKMv2 (Recurrent Key Memory v2);
-            core component AttnEngram; models GreyQwen-3.5-0.8B and GreyLlama-3.2-1B;
-            license MITNC-1.0}
+  title        = {GreyParrot: A Mixed-Memory Sparse Architecture},
+  author       = {Huang, Yanbo},
+  year         = {2026},
+  howpublished = {\url{https://github.com/HYB0429/GreyParrot-Mixed-Memory}},
+  note         = {PAA (Pointer-Addressed Attention) + RKMv2 (Recurrent Key Memory v2);
+                  core component AttnEngram; models GreyQwen-3.5-0.8B and GreyLlama-3.2-1B;
+                  license MITNC-1.0}
 }
 ```
