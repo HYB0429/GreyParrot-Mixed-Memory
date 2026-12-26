@@ -65,8 +65,8 @@ att = softmax(logits);  y = Σ α_j v_j  (v inside window; V̂ outside)
   - CSA2-lite: window + channel-wise softmax-pooling compression (ratio 4) + indexer top-k + sink,
     512 B/token/table;
   - PAA / AttnEngram: window + top-k pointer-code lookup, **216 B/token/table** (8 heads), ≈ 2.4× smaller;
-    with the **PAA-Q** code format (`greyparrot/paa_q.py`: int8 slot index + single fp16/fp8 weight,
-    or K=1 index-only) it drops to **64 / 48 / 16 B/token/table**, see [docs/PAA_Q.md](docs/PAA_Q.md);
+    with the **PAA-Q** code format (`greyparrot/paa_q.py`: int8 slot index + single fp16/fp8 weight)
+    it drops to **64 / 48 B/token/table** (K=1 index-only = 16 B but hurts retrieval), see [docs/PAA_Q.md](docs/PAA_Q.md);
   - Both show the same rule: the table must go into full-attention layers — putting it into O(1) linear
     layers makes KV *worse*.
 
@@ -206,7 +206,7 @@ this repository is not affiliated with Alibaba or Meta.
 ## 6. Roadmap
 
 - [ ] Long-training convergence: Qwen side rkm12/rkm18 × 900–3000 steps; Llama side paa1/paa3s/mix3 × 900/1500 steps
-- [x] PAA code-format quantisation (PAA-Q): int8 slot index + single fp16/fp8 weight + K=1 → 216 → 64 / 48 / 16 B/token/table (8 heads); 1.2M CPU probe CE +0.0006…+0.0034, needle at chance at this budget — [docs/PAA_Q.md](docs/PAA_Q.md). Still to do on GPU: 1500+1500 needle re-check (esp. fp8 and K=1)
+- [x] PAA code-format quantisation (PAA-Q): int8 slot index + single fp16/fp8 weight → 216 → **64 / 48 B/token/table** (8 heads). GPU 1.2M 1500+1500 re-check: v2 valCE +0.001, rec 1.00/1.00/0.81/0.92; v3 valCE +0.010, rec 1.00×4; K=1 (16 B) hurts retrieval (rec 0.63–0.77) — [docs/PAA_Q.md](docs/PAA_Q.md)
 - [ ] PAA codebook FP4 quantisation: push below 48 B/token/table (fp4 weights / 6-bit index packing) and re-check needle / CE on GPU
 - [ ] Cross-layer shared tables + intra-layer grouped head-index sharing (64-head direction)
 - [ ] GreyParrot-0.8B pretraining from scratch (pure sparse, long-retrieval data mixed into pretraining)

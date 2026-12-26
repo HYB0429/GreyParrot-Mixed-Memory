@@ -165,7 +165,7 @@ GreyParrot-Mixed-Memory/
 ## 6. Roadmap
 
 - [ ] 长训练收敛：Qwen 侧 rkm12/rkm18 × 900–3000 步；Llama 侧 paa1/paa3s/mix3 × 900/1500 步
-- [x] PAA 码格式量化（PAA-Q）：int8 槽位索引 + 单权重 fp16/fp8 + K=1 → 216 → 64 / 48 / 16 B/token/表（8 头）；1.2M CPU 对照 CE +0.0006…+0.0034，needle 在该预算下为随机水平 —— 见 [docs/PAA_Q.md](docs/PAA_Q.md)。待 GPU 上 1500+1500 复验（fp8、K=1 尤其）
+- [x] PAA 码格式量化（PAA-Q）：int8 槽位索引 + 单权重 fp16/fp8 → 216 → **64 / 48 B/token/表**（8 头）。GPU 1.2M 1500+1500 复验：v2 valCE +0.001，rec 1.00/1.00/0.81/0.92；v3 valCE +0.010，rec 1.00×4；K=1（16 B）伤检索（rec 0.63–0.77）—— 见 [docs/PAA_Q.md](docs/PAA_Q.md)
 - [ ] PAA 码本 FP4 量化：继续压到 48 B/token/表 以下（fp4 权重 / 6-bit 索引打包），GPU 上复验 needle / CE
 - [ ] 跨层共享表 + 层内分组头索引共享（64 头方向）
 - [ ] GreyParrot-0.8B 从头预训练（纯 sparse，长检索数据混入预训练）
