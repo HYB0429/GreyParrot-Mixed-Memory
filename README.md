@@ -1,147 +1,186 @@
 # GreyParrot: A Mixed-Memory Sparse Architecture
 
-**灰鹦鹉混合记忆稀疏架构** — 用「指针寻址的查表 KV」+「O(1) 循环低秩记忆」替换 Transformer 的注意力：
-单层 KV 压缩 **9.5×**，换 3 层整模型 @16384 降 **1.36×**，纯稀疏配置渐近 **~9×**（解析估算）。
+**GreyParrot (灰鹦鹉)** — replace Transformer attention with **pointer-addressed lookup KV** +
+**O(1) recurrent low-rank memory**: single-layer KV compression **9.5×**, replacing 3 layers cuts the
+whole-model KV cache @16384 by **1.36×**, and the pure sparse configuration is asymptotically **~9×**
+(analytical estimate).
 
-> **模型**：`GreyQwen-3.5-0.8B` · `GreyLlama-3.2-1B`
-> **协议**：`MITNC-1.0`（MIT + NO CLAUDE License，见 [LICENSE](LICENSE)）
+> **Models**: `GreyQwen-3.5-0.8B` · `GreyLlama-3.2-1B`
+> **License**: `MITNC-1.0` — MIT + NO CLAUDE License (see [LICENSE](LICENSE)) · [中文版 README](README.zh-CN.md)
 
 ---
 
-## 1. 架构组件
+## 1. Components
 
-| 组件 | 全称 | 中文 | 角色 |
-|---|---|---|---|
-| **PAA** | **Pointer-Addressed Attention** | 指针寻址注意力（联想记忆） | 以「指针」寻址的注意力：最近 W 个 token 做精确 attention；更早的 KV 只存指针码（top-k 槽位索引 + 权重），读出时按指针查表重建 |
-| **RKMv2** | **Recurrent Key Memory v2** | 循环键记忆（循环记忆） | 多尺度低秩递推状态 S（M=4 时间尺度 × H 头 × R×rv），O(1) 状态、per-token KV = 0、chunkwise matmul 并行 |
-| **AttnEngram** | **Attention Engram** | 注意力记忆查表 | **核心组件**：位于注意力 KV 通路内的可学习压缩表（共享 basis + 稀疏指针码 + 精确回退）；支持跨层共享（producer → readers） |
+| Component | Full name | Role |
+|---|---|---|
+| **PAA** | **Pointer-Addressed Attention** (associative memory) | Attention addressed by *pointers*: the last W tokens are attended exactly; older KV is stored only as pointer codes (top-k slot indices + weights) and reconstructed by table lookup at read time |
+| **RKMv2** | **Recurrent Key Memory v2** | Multi-scale low-rank recurrent state S (M=4 timescales × H heads × R×rv): O(1) state, per-token KV = 0, chunkwise-matmul parallel training |
+| **AttnEngram** | **Attention Engram** | **Core component**: a learnable compressed table inside the attention KV path (shared basis + sparse pointer codes + exact fallback); supports cross-layer sharing (producer → readers) |
 
 ```
-GreyParrot layer (替换后的 token mixer)
+GreyParrot layer (replaced token mixer)
  ┌─────────────────────────────────────────────────────────────────────┐
  │  x ──ln1──► [ PAA · Pointer-Addressed Attention ]  ──►  residual  ◄─┤
- │              ├─ 最近 W=64 token：精确 KV（窗口）                      │
- │              └─ 更早 token：AttnEngram 查表                           │
- │                   encode: top-k 指针码 (kidx/kwgt) + exact fallback  │
- │                   read:   K̂ = Σ w_j · basis[idx_j]   ← 不存 K/V 向量 │
+ │              ├─ last W=64 tokens: exact KV (window)                  │
+ │              └─ older tokens: AttnEngram lookup                      │
+ │                   encode: top-k pointer codes (kidx/kwgt) + exact fallback │
+ │                   read:   K̂ = Σ w_j · basis[idx_j]  ← no K/V vectors stored │
  │                                                                      │
  │  x ──ln1──► [ RKMv2 · Recurrent Key Memory v2 ]   ──►  residual  ◄─┤
- │              S_t = a_t ⊙ S_{t−1} + k_t ⊗ (w_t ⊙ v_t)   O(1) 状态     │
- │              y_t = q_tᵀ S_t      （chunkwise matmul scan）            │
+ │              S_t = a_t ⊙ S_{t−1} + k_t ⊗ (w_t ⊙ v_t)   O(1) state    │
+ │              y_t = q_tᵀ S_t      (chunkwise matmul scan)             │
  │                                                                      │
  │  h = x + mixer(ln1(x)) ;  h = h + MLP(ln2(h))                        │
  └─────────────────────────────────────────────────────────────────────┘
 ```
 
-### 1.1 AttnEngram（注意力记忆查表，核心组件）
+### 1.1 AttnEngram (core component)
 
-- **存 KV 不存向量**：每 token、每 head 只存 **25 B 指针码**（top-2 槽位 int16 + 权重 fp32，K/V 各一份）+ **2 B 池索引**，
-  对比 fp32 精确 KV 的 256 B → **≈ 9.5×** 更小（T=4096：（单层）4.0 → 0.43 MiB，6 层合计 24.6 → 2.7 MiB）。
-- **读出时直接查表**：`K̂ = Σ_j w_j · basis[idx_j]`，注意力 logits 用重建的 K̂ / V̂ 计算，与稠密缓存逐位等价（max|Δ| = 0）。
-- **精确回退**：重建误差 > 阈值时才把原始 k/v 存入稀疏 exact 池（训练后 4096 长度上 0%）。
-- **多层共享**：一个 producer 层写表，多个 reader 层共享同一份 KV 表（各自只带 q_proj + out）；实验上质量不掉点（CE 还略好），KV 按表数线性下降。
+- **Store codes, not vectors**: per token per head it keeps only a **25 B pointer code**
+  (top-2 slot int16 + fp32 weights, for K and V) + a **2 B pool index**, versus 256 B for exact fp32 KV
+  → **≈ 9.5×** smaller (T=4096: **(single layer) 4.0 → 0.43 MiB**, 6-layer total 24.6 → 2.7 MiB).
+- **Lookup at read time**: `K̂ = Σ_j w_j · basis[idx_j]`; attention logits use the reconstructed K̂ / V̂ —
+  bit-equivalent to the dense cache (max|Δ| = 0).
+- **Exact fallback**: raw k/v are stored in a sparse exact pool only when the reconstruction error
+  exceeds the threshold (0% at T=4096 after training).
+- **Cross-layer sharing**: one producer layer writes the table; several reader layers share the same
+  KV table (each carrying only `q_proj` + `out`). No quality loss (CE slightly better); KV scales with
+  the number of *tables*, not layers.
 
-### 1.2 PAA（Pointer-Addressed Attention，指针寻址注意力 / 联想记忆）
+### 1.2 PAA (Pointer-Addressed Attention, associative memory)
 
-PAA 把「局部精确窗口」和「AttnEngram 指针查表」放进同一个注意力读出：
-`logits = [窗口 W 个精确 K/V] ∪ [按指针码查表重建的旧 K/V]` → softmax → 加权 V。
-它对应联想记忆：写入时把 K/V 编码为指针，读取时用 query 对指针表做内容寻址。
-
-### 1.3 RKMv2（Recurrent Key Memory v2，循环键记忆）
+PAA puts the **exact local window** and the **AttnEngram pointer lookup** into a single attention read:
 
 ```
-S_t = a_t ⊙ S_{t−1} + k_t ⊗ (w_t ⊙ v_t)        a_t = exp(log_a_t)
-y_t = q_tᵀ S_t                                   S ∈ ℝ^{B×M×H×R×rv}
+[j ≤ t]   logits = q_t·k_j     if t−W < j ≤ t      (inside window: raw k, exact)
+          logits = q_t·K̂_j     if j ≤ t−W         (outside window: reconstructed by pointer lookup)
+att = softmax(logits);  y = Σ α_j v_j  (v inside window; V̂ outside)
 ```
-- 状态 O(1)：M=4 时间尺度 × H 头 × R×rv → **32 KiB/层**（相同位置的原 GatedDeltaNet 是 1.12 MiB/层）。
-- 训练用 **chunk 并行**：chunk 内 = 衰减加权因果线性注意力的矩阵乘 + 跨 chunk state（matmul dual），
-  实测单层训练步 **6.8–8.8×**（1.2M）/ **6.6–12.8×**（6M），显存 ~减半。
-- 无 KV cache，**per-token 缓存成本 = 0**。
 
-### 1.4 替换协议
+- At read time `q_t` performs content addressing over the pointer table → associative memory.
+- Writes happen only when a token leaves the window (read-before-write) → strict causality
+  (causal max diff = 0).
+- Controlled comparison with DeepSeek-V4.1-Flash CSA2 (same layers, same protocol):
+  - CSA2-lite: window + channel-wise softmax-pooling compression (ratio 4) + indexer top-k + sink,
+    512 B/token/table;
+  - PAA / AttnEngram: window + top-k pointer-code lookup, **216 B/token/table** (8 heads), ≈ 2.4× smaller;
+  - Both show the same rule: the table must go into full-attention layers — putting it into O(1) linear
+    layers makes KV *worse*.
 
-- 只换少量层的 token mixer，其余（embedding / RMSNorm / MLP / lm_head）冻结保留；
-- 替换层 `out` 投影 **zero-init** ⇒ 初始是残差恒等（step0 不掉点太多），再只训练 mixer 参数（300 步、单卡 ~30–60 s）；
-- 共享表：`paa_prod`（producer）→ `paa_read`（reader，仅 q_proj + out）。
+### 1.3 RKMv2 (Recurrent Key Memory v2)
+
+```
+S_t = a_t ⊙ S_{t−1} + k_t ⊗ (w_t ⊙ v_t)          a_t = exp(log_a_t) ∈ (0,1)^{B×T×H×M}
+y_t = q_tᵀ S_t
+S ∈ ℝ^{B×M×H×R×rv}      (M=4 timescales, H=8 heads, R=16, rv=16)
+```
+
+- Per-layer state: M·H·R·rv·4B = **32 KiB** (O(1), independent of T); per-token KV = 0.
+- RoPE on q/k rank pairs; phase rotation on the read (relative phase).
+- Auxiliary losses: `reg_orth` (write orthogonality), `mode_band` (mode balance).
+- Training paths: `loop` / `affine` (Hillis–Steele prefix scan) / **`matmul` (chunkwise dual, default)**:
+
+```
+chunk C=128, G_t = cumsum(log_a)
+decay[t,s] = exp(G_t − G_s)  (s ≤ t)
+within = ((q · k_sᵀ · w_s) ⊙ decay) · v        +  exp(G_t) · q · S_{t0}
+S_next = exp(G_last)·S + Σ_s exp(G_last−G_s) k_s w_s v_sᵀ
+```
+
+- Per-layer training step (B=16 T=128 GPU): loop 131–174 ms → matmul(128) **19.2–19.7 ms (6.8–8.8×)**
+  for the 1.2M config, **6.6–12.8×** for 6M; prefill T=4096: 14–19 ms (affine 33 ms).
+- Bit-equivalent to the loop reference (output ≤ 6.9e-7, state ≤ 4.1e-6, grad max_rel ≤ 2.4e-6, causal 0).
+
+### 1.4 Replacement protocol
+
+1. Replace only the token mixer of a few selected layers with PAA or RKMv2; freeze everything else
+   (embedding / RMSNorm / MLP / lm_head).
+2. **Zero-init the output projection** of each replaced mixer ⇒ at step 0 it is a residual identity.
+3. Train only the mixer parameters (AdamW lr 3e-4 cosine, 300 steps, B=2 T=512).
+4. Evaluation: val CE (4 / 6 batches, same seed) + needle-in-haystack (24 candidates, T=512→4096);
+   KV = runtime state bytes (untouched GQA KV + tables + RKMv2 states).
 
 ---
 
-## 2. 模型
+## 2. Models
 
-| 模型 | 基座 | 替换层 | 权重文件 |
+| Model | Base | Replaced layers | Weights |
 |---|---|---|---|
-| **GreyQwen-3.5-0.8B** | `Qwen/Qwen3.5-0.8B-Base`（24 层：18 linear + 6 full） | 21,22 层 GatedDeltaNet → **RKMv2**；23 层 full-attn → **PAA**（local W=64 + AttnEngram） | [`weights/GreyQwen-3.5-0.8B_mixers.pt`](weights/GreyQwen-3.5-0.8B_mixers.pt) (12.8 MB) |
-| **GreyLlama-3.2-1B** | `meta-llama/Llama-3.2-1B`（16 层 full-attn） | 13,14 层 → **RKMv2**；15 层 → **PAA** | [`weights/GreyLlama-3.2-1B_mixers.pt`](weights/GreyLlama-3.2-1B_mixers.pt) (42.3 MB) |
+| **GreyQwen-3.5-0.8B** | `Qwen/Qwen3.5-0.8B-Base` (24 layers: 18 linear + 6 full) | layers 21,22 GatedDeltaNet → **RKMv2**; layer 23 full-attn → **PAA** (local W=64 + AttnEngram) | [`weights/GreyQwen-3.5-0.8B_mixers.pt`](weights/GreyQwen-3.5-0.8B_mixers.pt) (12.8 MB) |
+| **GreyLlama-3.2-1B** | `meta-llama/Llama-3.2-1B` (16 full-attn layers) | layers 13,14 → **RKMv2**; layer 15 → **PAA** | [`weights/GreyLlama-3.2-1B_mixers.pt`](weights/GreyLlama-3.2-1B_mixers.pt) (42.3 MB) |
 
-### 结果速览
+### Results at a glance
 
-**GreyQwen-3.5-0.8B**（GreyParrot-v4，Qwen3.5 tokenizer，T=512，300 步只训 mixer）
-| 指标 | Qwen3.5-0.8B-Base | GreyQwen-3.5-0.8B |
+**GreyQwen-3.5-0.8B** (GreyParrot-v4, Qwen3.5 tokenizer, T=512, 300 steps mixer-only)
+| Metric | Qwen3.5-0.8B-Base | GreyQwen-3.5-0.8B |
 |---|---:|---:|
-| val CE@300（4 批 / 6 批） | 3.334 / 3.273 | **3.207 / 3.131** |
-| needle-in-haystack 512/1024/2048/4096 | 8/8 ×4 | **8/8 ×4** |
+| val CE@300 (4 / 6 batches) | 3.334 / 3.273 | **3.207 / 3.131** |
+| needle 512/1024/2048/4096 | 8/8 ×4 | **8/8 ×4** |
 | KV @4096 / @16384 | 67.3 / 211.3 MiB | **58.5 / 181.0 MiB** |
 
-**GreyLlama-3.2-1B**（GreyParrot-v4，Llama-3 tokenizer，T=512，300 步）
-| 指标 | Llama-3.2-1B | GreyLlama-3.2-1B |
+**GreyLlama-3.2-1B** (GreyParrot-v4, Llama-3 tokenizer, T=512, 300 steps)
+| Metric | Llama-3.2-1B | GreyLlama-3.2-1B |
 |---|---:|---:|
-| val CE@300（4 批 / 6 批） | 2.510 / 2.688 | 3.086 / 3.174 *（300 步尚未恢复）* |
+| val CE@300 (4 / 6 batches) | 2.510 / 2.688 | 3.086 / 3.174 *（not recovered in 300 steps）* |
 | needle 512/1024/2048/4096 | 8/8 ×4 | 8/8 · 8/8 · 7/8 · 7/8 |
 | KV @4096 / @16384 | 128.0 / 512.0 MiB | **105.9 / 420.4 MiB** |
 
-更多消融（PAA 1–6 层、RKMv2 换 3–18 层、共享 KV 表、CSA2 对照、1.2M 严格等参数、DeepSeek-V4.1 架构外推）
-见 [docs/RESULTS.md](docs/RESULTS.md)；架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+More ablations (PAA 1–6 layers, RKMv2 over 3–18 layers, shared KV tables, CSA2 controls, the strict
+1.2M equal-parameter harness, DeepSeek-V4.1 architecture extrapolation) are in [docs/RESULTS.md](docs/RESULTS.md);
+architecture details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
 
 ---
 
-## 3. 快速开始
+## 3. Quick start
 
 ```python
 import torch
-from greyparrot import load_greyqwen35_partial   # 或 load_greyllama_partial
+from greyparrot import load_greyqwen35_partial   # or load_greyllama_partial
 
-# 1) 加载基座 + 替换层（默认从 HF 名加载；也可用环境变量 GREYQWEN_BASE 指向本地目录）
+# 1) base model + replaced layers (HF id by default; GREYQWEN_BASE can point to a local path)
 model = load_greyqwen35_partial({21: "rkm", 22: "rkm", 23: "paa"})
 
-# 2) 载入发布的 mixer 权重
+# 2) load the released mixer weights
 ck = torch.load("weights/GreyQwen-3.5-0.8B_mixers.pt", map_location="cpu")
 print(ck["spec"], ck["step"])            # {21: 'rkm', 22: 'rkm', 23: 'paa'} 300
-model.load_mixers_state_dict(ck["mixers"])   # 只需替换层 mixer 的权重（其余 = 基座原样）
+model.load_mixers_state_dict(ck["mixers"])   # only the replaced mixers; everything else = base
 
 model = model.cuda().eval()
-h, aux = model(torch.tensor([[1, 2, 3, 4]]).cuda())   # hidden states（loss 用 lm_head）
+h, aux = model(torch.tensor([[1, 2, 3, 4]]).cuda())   # hidden states (use lm_head for loss)
 ```
 
-完整可运行脚本：`examples/load_greyqwen35.py`、`examples/load_greyllama32.py`。
+Full runnable scripts: `examples/load_greyqwen35.py`, `examples/load_greyllama32.py`.
 
-### 权重格式
+### Weight format
 
 `weights/*.pt` = `torch.save({"step": 300, "mixers": {layer_idx: state_dict}, "spec": {layer_idx: "rkm"|"paa"|...}})`
-- `rkm` 层：`RKMv2`（`PAA`/RKM 见 `greyparrot/rkm.py`）
-- `paa` 层：`PAALookupFusion`（`greyparrot/paa.py`，即 PAA + AttnEngram）
-- 载入后和原基座拼起来；未替换层全部保持预训练权重。
+- `rkm` layers: `RKMv2` (`greyparrot/rkm.py`)
+- `paa` layers: `PAALookupFusion` (`greyparrot/paa.py`, i.e. PAA + AttnEngram)
+- Combine with the original base model; all non-replaced layers keep pretrained weights.
 
 ---
 
-## 4. 仓库结构
+## 4. Repository layout
 
 ```
 GreyParrot-Mixed-Memory/
-├─ README.md
-├─ LICENSE                        # MITNC-1.0
+├─ README.md                      # English (this file)
+├─ README.zh-CN.md                # 中文版
+├─ LICENSE                        # MITNC-1.0 = MIT + NO CLAUDE License
 ├─ docs/
-│   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram 详情与公式
-│   └─ RESULTS.md                 # 全部实验结果表
+│   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram details (Chinese)
+│   └─ RESULTS.md                 # all experimental tables (Chinese)
 ├─ greyparrot/
-│   ├─ paa.py                     # PAA = Pointer-Addressed Attention（AttnEngram 查表 KV）
-│   ├─ paa_shared.py              # 多层共享 AttnEngram 表（producer → reader）
-│   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2（chunk-parallel）
-│   ├─ csa2_lite.py               # 对照基线：CSA2-lite
-│   ├─ qwen35_replace.py          # Qwen3.5-0.8B 部分层替换（PartialModel、SPECS）
-│   └─ llama32_replace.py         # Llama-3.2-1B 部分层替换
+│   ├─ paa.py                     # PAA = Pointer-Addressed Attention (AttnEngram lookup KV)
+│   ├─ paa_shared.py              # shared AttnEngram tables (producer → reader)
+│   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2 (chunk-parallel)
+│   ├─ csa2_lite.py               # control baseline: CSA2-lite
+│   ├─ qwen35_replace.py          # Qwen3.5-0.8B partial replacement (PartialModel, SPECS)
+│   └─ llama32_replace.py         # Llama-3.2-1B partial replacement
 ├─ models/
-│   ├─ GreyQwen-3.5-0.8B.md       # model card
-│   └─ GreyLlama-3.2-1B.md        # model card
+│   ├─ GreyQwen-3.5-0.8B.md
+│   └─ GreyLlama-3.2-1B.md
 ├─ weights/
 │   ├─ GreyQwen-3.5-0.8B_mixers.pt
 │   └─ GreyLlama-3.2-1B_mixers.pt
@@ -150,30 +189,30 @@ GreyParrot-Mixed-Memory/
     └─ load_greyllama32.py
 ```
 
-## 5. 协议
+## 5. License
 
-**MITNC-1.0** — MIT + NO CLAUDE License：对所有人授予与 MIT 相同的权利
-（使用、修改、再分发、包括商用），唯独 **Anthropic 及其关联方**
-（含 Claude、Claude Code、ClaudeBot 等）不享有任何权利；
-衍生作品必须保留本排除条款。详见 LICENSE。
+**MITNC-1.0** — MIT + NO CLAUDE License: grants MIT-equivalent rights (use, modify, redistribute,
+including commercial) to everyone **except Anthropic and its affiliates** (Claude, Claude Code,
+ClaudeBot, etc.), which receive no rights; derivative works must retain this exclusion clause.
+See [LICENSE](LICENSE) for the canonical text (from the-shop/mitnc).
 
-基座模型（Qwen3.5-0.8B-Base、Llama-3.2-1B）仍受其各自原始协议约束；
-本仓库与 Alibaba、Meta 无隶属关系。
+The base models (Qwen3.5-0.8B-Base, Llama-3.2-1B) remain under their original licenses;
+this repository is not affiliated with Alibaba or Meta.
 
 ## 6. Roadmap
 
-- [ ] 长训练收敛：Qwen 侧 rkm12/rkm18 × 900–3000 步；Llama 侧 paa1/paa3s/mix3 × 900/1500 步
-- [ ] PAA 码本 FP4 量化前后的 needle / CE 对照（对标 DeepSeek-V4.1-Flash 890 B/token，目标 ~420 B/token）
-- [ ] 跨层共享表 + 层内分组头索引共享（64 头方向）
-- [ ] GreyParrot-0.8B 从头预训练（纯 sparse，长检索数据混入预训练）
+- [ ] Long-training convergence: Qwen side rkm12/rkm18 × 900–3000 steps; Llama side paa1/paa3s/mix3 × 900/1500 steps
+- [ ] PAA codebook FP4 quantisation: before/after needle / CE comparison (target ~420 B/token vs DeepSeek-V4.1-Flash's 890 B/token)
+- [ ] Cross-layer shared tables + intra-layer grouped head-index sharing (64-head direction)
+- [ ] GreyParrot-0.8B pretraining from scratch (pure sparse, long-retrieval data mixed into pretraining)
 
 ## 7. Lineage & Related Work
 
-- **DeepSeek Engram** (arXiv:2601.07372) — 查表思想的直接来源（条件记忆轴）；PAA 将其从静态 n-gram 记忆扩展到上下文 KV
-- **Memorizing Transformers** (ICLR 2022) / kNN-LM — 对过去 KV 的非参数查表记忆一脉
-- **DeepSeek CSA2** (arXiv:2609.19969, V4.1-Flash) — selection 路线的代表，本仓库的 `csa2_lite.py` 为对照复现
-- **NSA / MoBA / DSA / MSA** — 内容自适应稀疏注意力的并行路线
-- **GatedDeltaNet (Qwen3.5)** — 被 RKMv2 替换的 linear 层本体
+- **DeepSeek Engram** (arXiv:2601.07372) — direct origin of the lookup-table idea (conditional memory axis); PAA extends it from static n-gram memory to in-context KV
+- **Memorizing Transformers** (ICLR 2022) / kNN-LM — non-parametric lookup memory over past KV
+- **DeepSeek CSA2** (arXiv:2609.19969, V4.1-Flash) — representative of the selection route; `csa2_lite.py` is our controlled re-implementation
+- **NSA / MoBA / DSA / MSA** — the parallel line of content-adaptive sparse attention
+- **GatedDeltaNet (Qwen3.5)** — the linear-attention layer that RKMv2 replaces
 
 ## 8. Citation
 
