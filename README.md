@@ -4,7 +4,7 @@
 在保持长检索的同时把 KV cache 压到 1/10 量级。
 
 > **模型**：`GreyQwen-3.5-0.8B` · `GreyLlama-3.2-1B`
-> **协议**：`MITNC-1.0`（MIT Non-Commercial License 1.0，见 [LICENSE](LICENSE)）
+> **协议**：`MITNC-1.0`（MIT **No-Claude** License 1.0，见 [LICENSE](LICENSE)）
 
 ---
 
@@ -152,9 +152,10 @@ GreyParrot-Mixed-Memory/
 
 ## 5. 协议
 
-**MITNC-1.0** — MIT Non-Commercial License 1.0：允许免费使用、修改、分发（非商业）；
-商业用途需另行获得书面授权。详见 [LICENSE](LICENSE)。
-基座模型（Qwen3.5-0.8B-Base、Llama-3.2-1B）仍受其各自原始协议约束。
+**MITNC-1.0** — MIT **No-Claude** License 1.0：MIT 条款 + **No-Claude 条款**（"NC" = No Claude）。
+允许免费使用、修改、分发；但未经书面许可，不得与 Claude（Anthropic 的 AI 助手 / Claude 模型）有任何关联使用
+（不得作为 Claude 的训练 / 微调 / 评测数据、检索上下文或工具输入，也不得转交给 Anthropic 或 Claude 相关产品/服务）。
+详见 [LICENSE](LICENSE)。基座模型（Qwen3.5-0.8B-Base、Llama-3.2-1B）仍受其各自原始协议约束。
 
 ## 6. Citation
 

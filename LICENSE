@@ -1,4 +1,4 @@
-MITNC-1.0 License  (MIT Non-Commercial License, version 1.0)
+MITNC-1.0 License  (MIT No-Claude License, version 1.0)
 
 Copyright (c) 2026 GreyParrot Mixed Memory contributors (HYB0429)
 
@@ -12,11 +12,13 @@ furnished to do so, subject to the following conditions:
 1. The above copyright notice and this permission notice shall be included in
    all copies or substantial portions of the Software.
 
-2. NON-COMMERCIAL USE ONLY.  The Software, and any derivative work, model
-   weights, or outputs derived from it, may not be used for commercial
-   purposes (including, without limitation, paid API services, commercial
-   products, or revenue-generating production use) without a separate
-   written commercial license from the copyright holder.
+2. NO-CLAUDE CLAUSE ("NC" = No Claude).  Without separate written permission
+   from the copyright holder, the Software, its model weights, and any
+   derivative work must not be used by, for, or in connection with Claude
+   (Anthropic's AI assistant and Claude models) — including, without
+   limitation, using the Software or its weights as training, fine-tuning or
+   evaluation data, as retrieval context or tool input for Claude, or
+   redistributing it to Anthropic or to any Claude-based product or service.
 
 3. Any redistribution of modified versions, or of model weights derived from
    the Software, must retain this license and clearly state the changes made.

@@ -59,4 +59,4 @@ h, aux = model(ids)          # hidden (B,T,2048)；loss 用 model.lm_head(h)
 
 ## 协议
 
-`MITNC-1.0`（MIT Non-Commercial License 1.0）—— 非商业使用；商业授权请联系作者。
+`MITNC-1.0`（MIT **No-Claude** License 1.0）—— MIT 条款 + No-Claude 条款：不得用于 Claude（Anthropic）。
