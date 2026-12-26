@@ -1,0 +1,170 @@
+# GreyParrot: A Mixed-Memory Sparse Architecture
+
+**灰鹦鹉混合记忆稀疏架构** — 用「指针寻址的查表 KV」+「O(1) 循环低秩记忆」替换 Transformer 的注意力，
+在保持长检索的同时把 KV cache 压到 1/10 量级。
+
+> **模型**：`GreyQwen-3.5-0.8B` · `GreyLlama-3.2-1B`
+> **协议**：`MITNC-1.0`（MIT Non-Commercial License 1.0，见 [LICENSE](LICENSE)）
+
+---
+
+## 1. 架构组件
+
+| 组件 | 全称 | 中文 | 角色 |
+|---|---|---|---|
+| **PAA** | **Pointer-Addressed Attention** | 指针寻址注意力（联想记忆） | 以「指针」寻址的注意力：最近 W 个 token 做精确 attention；更早的 KV 只存指针码（top-k 槽位索引 + 权重），读出时按指针查表重建 |
+| **RKMv2** | **Recurrent Key Memory v2** | 循环键记忆（循环记忆） | 多尺度低秩递推状态 S（M=4 时间尺度 × H 头 × R×rv），O(1) 状态、per-token KV = 0、chunkwise matmul 并行 |
+| **AttnEngram** | **Attention Engram** | 注意力记忆查表 | **核心组件**：位于注意力 KV 通路内的可学习压缩表（共享 basis + 稀疏指针码 + 精确回退）；支持跨层共享（producer → readers） |
+
+```
+GreyParrot layer (替换后的 token mixer)
+ ┌─────────────────────────────────────────────────────────────────────┐
+ │  x ──ln1──► [ PAA · Pointer-Addressed Attention ]  ──►  residual  ◄─┤
+ │              ├─ 最近 W=64 token：精确 KV（窗口）                      │
+ │              └─ 更早 token：AttnEngram 查表                           │
+ │                   encode: top-k 指针码 (kidx/kwgt) + exact fallback  │
+ │                   read:   K̂ = Σ w_j · basis[idx_j]   ← 不存 K/V 向量 │
+ │                                                                      │
+ │  x ──ln1──► [ RKMv2 · Recurrent Key Memory v2 ]   ──►  residual  ◄─┤
+ │              S_t = a_t ⊙ S_{t−1} + k_t ⊗ (w_t ⊙ v_t)   O(1) 状态     │
+ │              y_t = q_tᵀ S_t      （chunkwise matmul scan）            │
+ │                                                                      │
+ │  h = x + mixer(ln1(x)) ;  h = h + MLP(ln2(h))                        │
+ └─────────────────────────────────────────────────────────────────────┘
+```
+
+### 1.1 AttnEngram（注意力记忆查表，核心组件）
+
+- **存 KV 不存向量**：每 token、每 head 只存 **25 B 指针码**（top-2 槽位 int16 + 权重 fp32，K/V 各一份）+ **2 B 池索引**，
+  对比 fp32 精确 KV 的 256 B → **≈ 9.5×** 更小（T=4096 实测整模型 24.6 → 2.7 MiB）。
+- **读出时直接查表**：`K̂ = Σ_j w_j · basis[idx_j]`，注意力 logits 用重建的 K̂ / V̂ 计算，与稠密缓存逐位等价（max|Δ| = 0）。
+- **精确回退**：重建误差 > 阈值时才把原始 k/v 存入稀疏 exact 池（训练后 4096 长度上 0%）。
+- **多层共享**：一个 producer 层写表，多个 reader 层共享同一份 KV 表（各自只带 q_proj + out）；实验上质量不掉点（CE 还略好），KV 按表数线性下降。
+
+### 1.2 PAA（Pointer-Addressed Attention，指针寻址注意力 / 联想记忆）
+
+PAA 把「局部精确窗口」和「AttnEngram 指针查表」放进同一个注意力读出：
+`logits = [窗口 W 个精确 K/V] ∪ [按指针码查表重建的旧 K/V]` → softmax → 加权 V。
+它对应联想记忆：写入时把 K/V 编码为指针，读取时用 query 对指针表做内容寻址。
+
+### 1.3 RKMv2（Recurrent Key Memory v2，循环键记忆）
+
+```
+S_t = a_t ⊙ S_{t−1} + k_t ⊗ (w_t ⊙ v_t)        a_t = exp(log_a_t)
+y_t = q_tᵀ S_t                                   S ∈ ℝ^{B×M×H×R×rv}
+```
+- 状态 O(1)：M=4 时间尺度 × H 头 × R×rv → **32 KiB/层**（相同位置的原 GatedDeltaNet 是 1.12 MiB/层）。
+- 训练用 **chunk 并行**：chunk 内 = 衰减加权因果线性注意力的矩阵乘 + 跨 chunk state（matmul dual），
+  实测单层训练步 **6.8–8.8×**（1.2M）/ **6.6–12.8×**（6M），显存 ~减半。
+- 无 KV cache，**per-token 缓存成本 = 0**。
+
+### 1.4 替换协议
+
+- 只换少量层的 token mixer，其余（embedding / RMSNorm / MLP / lm_head）冻结保留；
+- 替换层 `out` 投影 **zero-init** ⇒ 初始是残差恒等（step0 不掉点太多），再只训练 mixer 参数（300 步、单卡 ~30–60 s）；
+- 共享表：`paa_prod`（producer）→ `paa_read`（reader，仅 q_proj + out）。
+
+---
+
+## 2. 模型
+
+| 模型 | 基座 | 替换层 | 权重文件 |
+|---|---|---|---|
+| **GreyQwen-3.5-0.8B** | `Qwen/Qwen3.5-0.8B-Base`（24 层：18 linear + 6 full） | 21,22 层 GatedDeltaNet → **RKMv2**；23 层 full-attn → **PAA**（local W=64 + AttnEngram） | [`weights/GreyQwen-3.5-0.8B_mixers.pt`](weights/GreyQwen-3.5-0.8B_mixers.pt) (12.8 MB) |
+| **GreyLlama-3.2-1B** | `meta-llama/Llama-3.2-1B`（16 层 full-attn） | 13,14 层 → **RKMv2**；15 层 → **PAA** | [`weights/GreyLlama-3.2-1B_mixers.pt`](weights/GreyLlama-3.2-1B_mixers.pt) (42.3 MB) |
+
+### 结果速览
+
+**GreyQwen-3.5-0.8B**（GreyParrot-v4，Qwen3.5 tokenizer，T=512，300 步只训 mixer）
+| 指标 | Qwen3.5-0.8B-Base | GreyQwen-3.5-0.8B |
+|---|---:|---:|
+| val CE@300（4 批 / 6 批） | 3.334 / 3.273 | **3.207 / 3.131** |
+| needle-in-haystack 512/1024/2048/4096 | 8/8 ×4 | **8/8 ×4** |
+| KV @4096 / @16384 | 67.3 / 211.3 MiB | **58.5 / 181.0 MiB** |
+
+**GreyLlama-3.2-1B**（GreyParrot-v4，Llama-3 tokenizer，T=512，300 步）
+| 指标 | Llama-3.2-1B | GreyLlama-3.2-1B |
+|---|---:|---:|
+| val CE@300（4 批 / 6 批） | 2.510 / 2.688 | 3.086 / 3.174 *（300 步尚未恢复）* |
+| needle 512/1024/2048/4096 | 8/8 ×4 | 8/8 · 8/8 · 7/8 · 7/8 |
+| KV @4096 / @16384 | 128.0 / 512.0 MiB | **105.9 / 420.4 MiB** |
+
+更多消融（PAA 1–6 层、RKMv2 换 3–18 层、共享 KV 表、CSA2 对照、1.2M 严格等参数、DeepSeek-V4.1 架构外推）
+见 [docs/RESULTS.md](docs/RESULTS.md)；架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+---
+
+## 3. 快速开始
+
+```python
+import torch
+from greyparrot import load_greyqwen35_partial   # 或 load_greyllama_partial
+
+# 1) 加载基座 + 替换层（默认从 HF 名加载；也可用环境变量 GREYQWEN_BASE 指向本地目录）
+model = load_greyqwen35_partial({21: "rkm", 22: "rkm", 23: "paa"})
+
+# 2) 载入发布的 mixer 权重
+ck = torch.load("weights/GreyQwen-3.5-0.8B_mixers.pt", map_location="cpu")
+print(ck["spec"], ck["step"])            # {21: 'rkm', 22: 'rkm', 23: 'paa'} 300
+model.load_mixers_state_dict(ck["mixers"])   # 只需替换层 mixer 的权重（其余 = 基座原样）
+
+model = model.cuda().eval()
+h, aux = model(torch.tensor([[1, 2, 3, 4]]).cuda())   # hidden states（loss 用 lm_head）
+```
+
+完整可运行脚本：`examples/load_greyqwen35.py`、`examples/load_greyllama32.py`。
+
+### 权重格式
+
+`weights/*.pt` = `torch.save({"step": 300, "mixers": {layer_idx: state_dict}, "spec": {layer_idx: "rkm"|"paa"|...}})`
+- `rkm` 层：`RKMv2`（`PAA`/RKM 见 `greyparrot/rkm.py`）
+- `paa` 层：`PAALookupFusion`（`greyparrot/paa.py`，即 PAA + AttnEngram）
+- 载入后和原基座拼起来；未替换层全部保持预训练权重。
+
+---
+
+## 4. 仓库结构
+
+```
+GreyParrot-Mixed-Memory/
+├─ README.md
+├─ LICENSE                        # MITNC-1.0
+├─ docs/
+│   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram 详情与公式
+│   └─ RESULTS.md                 # 全部实验结果表
+├─ greyparrot/
+│   ├─ paa.py                     # PAA = Pointer-Addressed Attention（AttnEngram 查表 KV）
+│   ├─ paa_shared.py              # 多层共享 AttnEngram 表（producer → reader）
+│   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2（chunk-parallel）
+│   ├─ csa2_lite.py               # 对照基线：CSA2-lite
+│   ├─ qwen35_replace.py          # Qwen3.5-0.8B 部分层替换（PartialModel、SPECS）
+│   └─ llama32_replace.py         # Llama-3.2-1B 部分层替换
+├─ models/
+│   ├─ GreyQwen-3.5-0.8B.md       # model card
+│   └─ GreyLlama-3.2-1B.md        # model card
+├─ weights/
+│   ├─ GreyQwen-3.5-0.8B_mixers.pt
+│   └─ GreyLlama-3.2-1B_mixers.pt
+└─ examples/
+    ├─ load_greyqwen35.py
+    └─ load_greyllama32.py
+```
+
+## 5. 协议
+
+**MITNC-1.0** — MIT Non-Commercial License 1.0：允许免费使用、修改、分发（非商业）；
+商业用途需另行获得书面授权。详见 [LICENSE](LICENSE)。
+基座模型（Qwen3.5-0.8B-Base、Llama-3.2-1B）仍受其各自原始协议约束。
+
+## 6. Citation
+
+```bibtex
+@misc{greyparrot2026,
+  title  = {GreyParrot: A Mixed-Memory Sparse Architecture},
+  author = {GreyParrot Mixed Memory contributors},
+  year   = {2026},
+  note   = {PAA (Pointer-Addressed Attention) + RKMv2 (Recurrent Key Memory v2);
+            core component AttnEngram; models GreyQwen-3.5-0.8B and GreyLlama-3.2-1B;
+            license MITNC-1.0}
+}
+```
