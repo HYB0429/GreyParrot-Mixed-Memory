@@ -128,6 +128,8 @@ S_next = exp(G_last)·S + Σ_s exp(G_last−G_s) k_s w_s v_sᵀ
 | needle 512/1024/2048/4096 | 8/8 ×4 | 8/8 · 8/8 · 7/8 · 7/8 |
 | KV @4096 / @16384 | 128.0 / 512.0 MiB | **105.9 / 420.4 MiB** |
 
+DeepSeek-Coder-1.3B-Instruct: last 8 layers (16–23) replaced by CSA2-lite / RKMv2 / PAA / RKMv2×7+PAA (300 steps, wikitext-2): all four land at full-val CE +0.29–0.33 over base, KV 0.67–0.70×, forced-choice needle 84–91% kept — see [docs/RESULTS.md](docs/RESULTS.md) §6.
+
 More ablations (PAA 1–6 layers, RKMv2 over 3–18 layers, shared KV tables, CSA2 controls, the strict
 1.2M equal-parameter harness, DeepSeek-V4.1 architecture extrapolation) are in [docs/RESULTS.md](docs/RESULTS.md);
 architecture details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
