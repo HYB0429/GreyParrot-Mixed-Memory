@@ -89,6 +89,8 @@ y_t = q_tᵀ S_t                                   S ∈ ℝ^{B×M×H×R×rv}
 | needle 512/1024/2048/4096 | 8/8 ×4 | 8/8 · 8/8 · 7/8 · 7/8 |
 | KV @4096 / @16384 | 128.0 / 512.0 MiB | **105.9 / 420.4 MiB** |
 
+DeepSeek-Coder-1.3B-Instruct：最后 8 层（16–23）替换为 CSA2-lite / RKMv2 / PAA / RKMv2×7+PAA（wikitext-2，300 步）：四者 full-val CE 均 +0.29–0.33，KV 0.67–0.70×，强制选择 needle 保持 84–91% —— 见 [docs/RESULTS.md](docs/RESULTS.md) §6。
+
 更多消融（PAA 1–6 层、RKMv2 换 3–18 层、共享 KV 表、CSA2 对照、1.2M 严格等参数、DeepSeek-V4.1 架构外推）
 见 [docs/RESULTS.md](docs/RESULTS.md)；架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
