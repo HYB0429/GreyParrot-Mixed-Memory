@@ -34,38 +34,36 @@ class PAALookupFusionV11(PAALookupFusion):
         C = max(1, self.v11_chunk)
         y = q.new_zeros(B, T, H, dh)
         neg = -1.0e4
+        kst_bh = kst_n.permute(0, 2, 1, 3)          # B,H,T,dh
+        vst_bh = vst.permute(0, 2, 1, 3)
+        kb_bh = k.permute(0, 2, 1, 3)
+        vb_bh = v.permute(0, 2, 1, 3)
         for c0 in range(0, T, C):
             c1 = min(T, c0 + C); c = c1 - c0
             qc = q[:, c0:c1]                                    # B,c,H,dh
-            p = torch.arange(c0, c1, device=dev)[:, None]        # query 绝对位置 (c,1)
-            # ---- A: 旧码键（j ≤ c1-1-W），用重建键 kst_n / vst，无 rel_bias ----
-            nA = max(0, c1 - W)                                  # 旧码键 j ∈ [0, nA)（含 j = p-W 边界）
-            logits_list, value_list = [], []
-            if nA > 0:
-                LA = torch.einsum('bchd,bjhd->bchj', qc, kst_n[:, :nA])           # B,c,H,nA
-                jA = torch.arange(nA, device=dev)[None, :]
-                mA = (jA <= p - W)                                                 # (c, nA)
-                LA = LA.masked_fill(~mA[None, :, None, :], neg)
-                logits_list.append(LA); value_list.append(vst[:, :nA])
-            # ---- B: 窗口键（j ∈ [max(0,c1-W), c1)），用原始 k/v + rel_bias ----
-            s0 = max(0, c0 - W + 1)          # 窗口键起点：覆盖 chunk 内最早 query 的窗口
-            LB = torch.einsum('bchd,bjhd->bchj', qc, k[:, s0:c1])                 # B,c,H,|B|
-            jB = torch.arange(s0, c1, device=dev)[None, :]
-            mB = (jB <= p) & (jB > p - W)
-            LB = LB.masked_fill(~mB[None, :, None, :], neg)
+            p_ = torch.arange(c0, c1, device=dev)[:, None]       # (c,1)
+            nA = max(0, c1 - W)
+            s0 = max(0, c0 - W + 1)
+            nB = c1 - s0
+            # 一次 matmul：旧码键 [0,nA) 与 窗口键 [s0,c1) 拼在一起（省一次 kernel / 更宽的 GEMM）
+            kcat = torch.cat([kst_bh[:, :, :nA], kb_bh[:, :, s0:c1]], dim=2) if nA > 0 else kb_bh[:, :, s0:c1]
+            vcat = torch.cat([vst_bh[:, :, :nA], vb_bh[:, :, s0:c1]], dim=2) if nA > 0 else vb_bh[:, :, s0:c1]
+            logits = torch.einsum('bchd,bhnd->bchn', qc, kcat)   # B,c,H,nA+nB
+            jB = torch.arange(s0, c1, device=dev)[None, :]        # (1,nB)
+            mB = (jB <= p_) & (jB > (p_ - W))                      # (c,nB)
+            LB = logits[:, :, :, nA:].masked_fill(~mB[None, :, None, :], neg)
             if self.cfg.use_rel_pos:
-                dist = (p - jB).clamp(0, W - 1)
+                dist = (p_ - jB).clamp(0, W - 1)                   # (c,nB)
                 LB = LB + self.rel_bias[dist][None, :, None, :].to(LB.dtype)
-            logits_list.append(LB); value_list.append(v[:, s0:c1])
-            logits = torch.cat(logits_list, dim=-1)                                # B,c,H,nA+|B|
+            if nA > 0:
+                jA = torch.arange(nA, device=dev)[None, :]         # (1,nA)
+                mA = jA <= (p_ - W)                                # (c,nA)
+                LA = logits[:, :, :, :nA].masked_fill(~mA[None, :, None, :], neg)
+                logits = torch.cat([LA, LB], dim=-1)
+            else:
+                logits = LB
             att = torch.softmax(logits.float(), dim=-1).to(dt)
-            yc = torch.zeros(B, c, H, dh, device=dev, dtype=dt)
-            o = 0
-            for vv in value_list:
-                n = vv.shape[1]
-                yc = yc + torch.einsum('bchj,bjhd->bchd', att[..., o:o + n], vv)
-                o += n
-            y[:, c0:c1] = yc
+            y[:, c0:c1] = torch.einsum('bchj,bhjd->bchd', att, vcat)
         out = self.out(y.reshape(B, T, d))
         self.last_aux_loss = self.cfg.recon_weight * err.mean()
         return out
