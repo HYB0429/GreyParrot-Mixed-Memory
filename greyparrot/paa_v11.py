@@ -62,7 +62,7 @@ class PAALookupFusionV11(PAALookupFusion):
                 logits = torch.cat([LA, LB], dim=-1)
             else:
                 logits = LB
-            att = torch.softmax(logits.float(), dim=-1).to(dt)
+            att = torch.softmax(logits, dim=-1) if logits.dtype in (torch.float16, torch.bfloat16) else torch.softmax(logits.float(), dim=-1).to(dt)   # 半精度时不再 upcast fp32（省一半带宽）
             y[:, c0:c1] = torch.einsum('bchj,bhjd->bchd', att, vcat)
         out = self.out(y.reshape(B, T, d))
         self.last_aux_loss = self.cfg.recon_weight * err.mean()
@@ -148,7 +148,7 @@ class PAALookupFusionV11Sparse(PAALookupFusionV11):
                 LB = LB + self.rel_bias[dist][None, :, None, :].to(LB.dtype)
             logits_list.append(LB)
             logits = torch.cat(logits_list, dim=-1)
-            att = torch.softmax(logits.float(), dim=-1).to(dt)
+            att = torch.softmax(logits, dim=-1) if logits.dtype in (torch.float16, torch.bfloat16) else torch.softmax(logits.float(), dim=-1).to(dt)   # 半精度时不再 upcast fp32（省一半带宽）
             yc = torch.einsum('bchj,bjhd->bchd', att[..., -LB.shape[-1]:], v[:, s0:c1])
             if nA > 0:
                 n_cand = logits.shape[-1] - LB.shape[-1]
