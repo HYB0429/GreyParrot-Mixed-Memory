@@ -124,9 +124,9 @@ class RKMv3(RKMv2):
             bc = beta[:, st:en].permute(0, 2, 3, 1).float()                        # B,H,M,c
             ar = torch.arange(c, device=dev)
             tri = ar[:, None] >= ar[None, :]
-            epos = torch.exp(cl); eneg = torch.exp(-cl)
-            dec = epos.unsqueeze(-1) * eneg.unsqueeze(-2)                          # 只对 c 个位置做 exp，C×C 只乘不加 exp
-            dec_full = dec * tri
+            epos = torch.exp(cl)
+            # 只在下三角做 exp：上三角差分 >0、可 >88 → exp=inf，再 ×tri(0) 变 NaN（1B NaN 根因；chunk=128 更易触发）
+            dec_full = torch.exp((cl.unsqueeze(-1) - cl.unsqueeze(-2)).masked_fill(~tri, float("-inf")))
             KS = Kc @ S.float()                                                    # B,H,M,c,rv
             U = bc.unsqueeze(-1) * Vc                                              # 加性写（γ=0 → 最终 U）
             if delta_on:
