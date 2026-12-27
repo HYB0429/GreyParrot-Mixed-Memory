@@ -182,7 +182,7 @@ class PAALookupFusion(nn.Module):
         mask_l = (jj > tt - W) & (jj <= tt)
         Lc = torch.einsum('bthd,bjhd->bhtj', q, kst_n)
         Ll = torch.einsum('bthd,bjhd->bhtj', q, k)
-        neg = torch.finfo(dt).min
+        neg = -1.0e4   # 掩码 logit（fp32/bf16/fp16 均可表示；原 finfo(dt).min 在 bf16 autocast + torch.compile 下会 overflow）
         logits = torch.where(mask_c, Lc, neg)
         logits = torch.where(mask_l, Ll, logits)
         if self.cfg.use_rel_pos:
