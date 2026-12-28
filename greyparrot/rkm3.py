@@ -32,6 +32,12 @@ class RKM3Config(RKMConfig):
     conv_k: int = 0               # 0 = off（默认只开 Δ 相关改动，便于消融）
     swiglu_readout: bool = False
     delta: bool = True            # 是否启用 Δ 纠错（γ 可学，初始 0）
+    # True: 始终走 delta 扫描（gamma=0 时输出退化为加性写，且 gamma 可收梯度）；
+    # False: 始终加性写；None: 保留旧版兼容行为，按 gamma>0 自动选择路径。
+    # 将“走哪条计算路径”与“gamma 当前数值”解耦，避免 gamma=0 时梯度无法把门推开。
+    delta_path: bool | None = None
+    # exact：下三角方程精确求解；neumann2：仅用于旧版兼容/性能消融。
+    delta_solver: str = "exact"
     per_mode_v: bool = True
     decay_lo: float = 0.5
     decay_hi: float = 0.99
@@ -54,7 +60,8 @@ class RKMv3(RKMv2):
             self.vp = nn.Linear(d, H * M * rv)
         # Δ gate γ (init 0)  per (h,m)
         self.delta_gate = nn.Parameter(torch.zeros(H, M))   # γ = clamp(raw, 0, 1)：init=0（加性写），clamp 内梯度直通
-        self._delta_active = bool(getattr(cfg, "delta", True)) and float(torch.clamp(self.delta_gate.detach(), 0.0, 1.0).max()) > 0.0
+        self._delta_active = False
+        self.refresh_delta_active()
         # optional short conv
         if cfg.conv_k and cfg.conv_k > 1:
             k = int(cfg.conv_k)
@@ -67,8 +74,27 @@ class RKMv3(RKMv2):
             self.r_gate = nn.Linear(H * rv, H * rv); self.r_up = nn.Linear(H * rv, H * rv)
 
     def refresh_delta_active(self):
-        """把 delta_gate 改成正数后调用，切到 Δ 路径（Neumann-2）。"""
-        self._delta_active = bool(getattr(self.cfg, "delta", True)) and float(torch.clamp(self.delta_gate.detach(), 0.0, 1.0).max()) > 0.0
+        """刷新是否走 delta 计算路径。
+
+        delta_path=True/False 显式指定路径；delta_path=None 时保留 1.1 的按 gamma 自动选择。
+        注意：训练若希望 gamma 从 0 开始学习，应显式设 delta_path=True，否则加性路径里 gamma 无有效梯度。
+        """
+        enabled = bool(getattr(self.cfg, "delta", True))
+        mode = getattr(self.cfg, "delta_path", None)
+        if mode is True:
+            self._delta_active = enabled
+        elif mode is False:
+            self._delta_active = False
+        else:
+            gmax = float(torch.clamp(self.delta_gate.detach(), 0.0, 1.0).max())
+            self._delta_active = enabled and gmax > 0.0
+        return self._delta_active
+
+    def load_state_dict(self, state_dict, strict=True, assign=False):
+        # 旧实现加载 checkpoint 后可能保留旧的 False，导致 gamma>0 却静默走加性路径。
+        ret = super().load_state_dict(state_dict, strict=strict, assign=assign)
+        self.refresh_delta_active()
+        return ret
 
     # ---------------- projections ----------------
     def _conv(self, z, cv):
@@ -97,8 +123,8 @@ class RKMv3(RKMv2):
         beta = torch.sigmoid(self.beta_lin(x).view(B, T, self.H, M) + self.beta_bias)       # (B,T,H,M)
         mode_logits = self.mode_lin(x)
         out_gate = torch.sigmoid(self.gate_lin(x))
-        phi = self._angles(torch.arange(T, device=dev) + int(position), dev, x.dtype) \
-            if (self.cfg.use_rope or self.cfg.use_phase) else None
+        pos = torch.arange(T, device=dev) + position  # position 可为图内更新的 GPU 标量
+        phi = self._angles(pos, dev, x.dtype) if (self.cfg.use_rope or self.cfg.use_phase) else None
         if self.log_temp is not None:
             q = q * torch.exp(self.log_temp)
         if self.cfg.use_rope and phi is not None:
@@ -133,10 +159,18 @@ class RKMv3(RKMv2):
                 KQ = torch.cat([Kc, Qc.expand(-1, -1, M, -1, -1)], dim=-2)        # B,H,M,2c,R：KK 与 QK 合并成一次 matmul
                 KKQ = KQ @ Kc.transpose(-1, -2)                                    # B,H,M,2c,c
                 KK, QK = KKQ[:, :, :, :c], KKQ[:, :, :, c:]
-                L = bc.unsqueeze(-1) * (dec * (ar[:, None] > ar[None, :])) * KK
+                L = bc.unsqueeze(-1) * (dec_full * (ar[:, None] > ar[None, :])) * KK
                 rhs = U - gamma * bc.unsqueeze(-1) * epos.unsqueeze(-1) * KS
-                Lr = L @ rhs
-                U = rhs - gamma * Lr + (gamma * gamma) * (L @ Lr)                 # Neumann-2（γ≤0.1 误差 O(γ³)）
+                solver = getattr(self.cfg, "delta_solver", "exact")
+                if solver == "exact":
+                    # (I + γL)U = rhs。L 严格下三角，精确解对任意 γ∈[0,1] 成立。
+                    eye = torch.eye(c, device=dev, dtype=rhs.dtype).view(1, 1, 1, c, c)
+                    U = torch.linalg.solve_triangular(eye + gamma * L, rhs, upper=False)
+                elif solver == "neumann2":
+                    Lr = L @ rhs
+                    U = rhs - gamma * Lr + (gamma * gamma) * (L @ Lr)  # 仅小 γ 近似
+                else:
+                    raise ValueError(f"未知 delta_solver={solver!r}，可选 exact / neumann2")
             else:
                 QK = Qc @ Kc.transpose(-1, -2)                                     # B,H,M,c,c
             yc = epos.unsqueeze(-1) * (Qc @ S.float()) + (dec_full * QK) @ U       # B,H,M,c,rv
@@ -148,12 +182,12 @@ class RKMv3(RKMv2):
         return y, S
 
     # ---------------- sequential reference (for tests) ----------------
-    def forward_seq(self, x, state=None, position_offset=0):
+    def forward_seq(self, x, state=None, position_offset=0, return_state=False):
         B, T, d = x.shape
         P = self._project(x, position_offset)
         q, K, V, a, beta = P["q"], P["k"], P["v"], P["log_a"].exp(), P["beta"]
         H, M = self.H, self.M
-        gamma = torch.clamp(self.delta_gate, 0.0, 1.0).view(1, H, M) if getattr(self.cfg, "delta", True) else torch.zeros(1, 1, 1, device=x.device)
+        gamma = torch.clamp(self.delta_gate, 0.0, 1.0).view(1, H, M) if self._delta_active else torch.zeros(1, H, M, device=x.device)
         S = state if state is not None else K.new_zeros(B, H, M, self.R, self.rv)
         outs = []
         for t in range(T):
@@ -170,7 +204,34 @@ class RKMv3(RKMv2):
             y = _rotate_pairs(y, P["phi"][:, :, None, None, :])
         out = self._readout(y, P["mode_logits"], P["out_gate"])
         self.last_aux_loss = self._aux(P["k"], P["mode_logits"])
-        return (out, S) if False else out
+        return (out, S) if return_state else out
+
+    @torch.no_grad()
+    def step(self, x_t, state=None, position=0):
+        """RKMv3 单 token decode；状态布局与 chunk forward 同为 (B,H,M,R,rv)。"""
+        if x_t.ndim == 2:
+            x_t = x_t.unsqueeze(1)
+        if x_t.ndim != 3 or x_t.shape[1] != 1:
+            raise ValueError(f"step 需要 (B,1,D) 或 (B,D)，收到 {tuple(x_t.shape)}")
+        B = x_t.shape[0]
+        P = self._project(x_t, position)
+        K, V = P["k"][:, 0], P["v"][:, 0]
+        S = state if state is not None else K.new_zeros(B, self.H, self.M, self.R, self.rv)
+        Sf = S.float()
+        k_t = F.normalize(K.float(), dim=-1)
+        a_t = P["log_a"][:, 0].float().exp().unsqueeze(-1).unsqueeze(-1)
+        beta_t = P["beta"][:, 0].float().unsqueeze(-1).unsqueeze(-1)
+        gamma = (torch.clamp(self.delta_gate, 0.0, 1.0).float().view(1, self.H, self.M, 1)
+                 if self._delta_active else K.new_zeros(1, self.H, self.M, 1).float())
+        pred = torch.einsum("bhmr,bhmrv->bhmv", k_t, Sf)
+        u_t = V.float() - gamma * a_t.squeeze(-1) * pred
+        S = (a_t * Sf + beta_t * torch.einsum("bhmr,bhmv->bhmrv", k_t, u_t)).to(K.dtype)
+        y = torch.einsum("bhr,bhmrv->bmhv", P["q"][:, 0].float(), S.float()).unsqueeze(1)
+        if self.cfg.use_phase and P["phi"] is not None:
+            y = _rotate_pairs(y, P["phi"][:, :, None, None, :])
+        out = self._readout(y, P["mode_logits"], P["out_gate"])
+        self.last_aux_loss = self._aux(P["k"], P["mode_logits"])
+        return out, S
 
     def forward(self, x, state=None, return_state=False, position_offset=0):
         P = self._project(x, position_offset)

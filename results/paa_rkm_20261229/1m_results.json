@@ -1,0 +1,41 @@
+{
+  "scope": "T=1048576 tokens; single-layer config d=768 H=12 dh=64; V100 32GB; prefill times are inference no_grad unless noted",
+  "direct_measured": {
+    "rkm_prefill": {"seconds": 18.214, "peak_gib": 10.984, "config": "M=4,R=16,rv=8,chunk=64,delta_path=False"},
+    "stream_paa_linear_prefill": [
+      {"chunk": 128, "seconds": 12.536, "peak_gib": 27.536},
+      {"chunk": 256, "seconds": 7.215, "peak_gib": 27.536},
+      {"chunk": 512, "seconds": 4.562, "peak_gib": 27.536},
+      {"chunk": 1024, "seconds": 4.44, "peak_gib": 27.536}
+    ],
+    "decode_at_Nmax_1m_Mx256": [
+      {"kind": "baseline", "ms_per_token": 3.6259, "decoder_static_tensor_mib": 296.8},
+      {"kind": "fused", "ms_per_token": 2.808, "decoder_static_tensor_mib": 296.8}
+    ],
+    "landmark_m1_5": {
+      "at_1m": "CUDA OOM（query_chunk=256/32/16 均尝试）",
+      "at_524288_single_run": {"seconds": 3.461, "peak_gib": 25.857}
+    }
+  },
+  "extrapolated_from_measured": {
+    "exact_global_paa_prefill": {
+      "time_s_range": [413.7, 445.3],
+      "working_memory_gib_range": [45.6, 46.7],
+      "basis": "精确融合版实测 T=16384:0.11966s/747.5MiB; T=32768:0.43486s/1474.5MiB; T=65536:1.65796s/2928.3MiB; T=131072:6.46477s/5836.2MiB，按时间 O(T²)、当前未流式显存 O(T) 外推"
+    },
+    "paa_linear_original_nonstream": {
+      "estimated_time_s": 16.67,
+      "estimated_memory_gib": 33.47,
+      "note": "原实现未流式，1M 实测 OOM；改用提供的流式实现后得到 direct_measured 的真实结果"
+    }
+  },
+  "logical_cache_at_1m_per_layer": {
+    "exact_kv_fp16_or_bf16_gib": 3.0,
+    "paa_current_27B_per_head_H12_gib": 0.31640625,
+    "paa_q16_8B_per_head_H12_gib": 0.09375,
+    "paa_q8_6B_per_head_H12_gib": 0.0703125,
+    "position_int32_gib": 0.00390625,
+    "rkm_state_fp16_kib": 12.0,
+    "rkm_state_fp32_kib": 24.0
+  }
+}

@@ -1,0 +1,35 @@
+[
+  {
+    "T": 16384,
+    "first_with_compile_s": 2.9,
+    "steady_mean_s": 0.0302,
+    "steady_s_list": [
+      0.031,
+      0.0298,
+      0.0298
+    ],
+    "peak_gib": 0.611
+  },
+  {
+    "T": 131072,
+    "first_with_compile_s": 2.104,
+    "steady_mean_s": 0.2212,
+    "steady_s_list": [
+      0.2226,
+      0.2204,
+      0.2206
+    ],
+    "peak_gib": 1.313
+  },
+  {
+    "T": 1048576,
+    "first_with_compile_s": 1.77,
+    "steady_mean_s": 1.7695,
+    "steady_s_list": [
+      1.77,
+      1.7691,
+      1.7695
+    ],
+    "peak_gib": 6.563
+  }
+]

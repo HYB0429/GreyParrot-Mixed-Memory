@@ -1,0 +1,20 @@
+{
+  "paa_w_1m_prefill": {
+    "seconds": 1.8216357827186584,
+    "peak_gib": 5.063071250915527,
+    "state_mib": 1.8368301391601562,
+    "next_position": 1048576
+  },
+  "paa_w_1m_graph": {
+    "output_maxdiff": 0.0,
+    "state_mib": 1.8368301391601562,
+    "eager_ms_per_token": 3.2565614581108093,
+    "graph_ms_per_token": 0.7391628623008728,
+    "speedup": 4.405742799325383
+  },
+  "rkm_1m_position_graph": {
+    "output_maxdiff": 0.0,
+    "state_maxdiff": 0.0,
+    "next_position": 1048577
+  }
+}

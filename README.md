@@ -234,3 +234,17 @@ this repository is not affiliated with Alibaba or Meta.
                   license MITNC-1.0}
 }
 ```
+
+## 9. PAA 1.2, PAA-W, and RKMv3 extensions (2026-12-29)
+
+Additional research and optimized modules are now included without changing the original base PAA modules:
+
+- PAA 1.2 Core, Triton prefill/decode fusion, and custom backward: `greyparrot/paa_v12*.py`;
+- PAA-W with separate exact and code windows, fused training backward, and fixed ring state: `greyparrot/paa_w*.py`;
+- Fixed-state CUDA Graph decoding for PAA-W and RKM: `greyparrot/paa_rkm_graph.py`;
+- Exact RKMv3 delta scan, single-token decode, gamma learning from zero, and checkpoint path synchronization: `greyparrot/rkm3.py`;
+- KeyBridge, landmark subquadratic prototypes, and streaming PAA-L: `keybridge.py`, `paa_subquadratic.py`, `paa_linear_stream.py`.
+
+Recent measured results in the specified small-model protocols: two-seed PAA-W+RKM val CE **7.68128** versus **7.67786** for full PAA+RKM; PAA-W module fwd+bwd speedup **24.58×** at T=4096 but **1.252×** for the full small model; latest 1M bf16 prefill **1.82s / 5.06GiB**. These results are protocol-specific and are not general model-scale claims.
+
+Full report: [docs/PAA_RKM_FULL_ENHANCE.md](docs/PAA_RKM_FULL_ENHANCE.md) (Chinese). Tests: `tests/paa_rkm/`; research scripts: `research/paa_rkm/`; measured JSON files: `results/paa_rkm_20261229/`. Checkpoints and training data are not committed.

@@ -1,0 +1,19 @@
+# PAA／RKM 单元与数值测试
+
+这些脚本为手动可执行测试，覆盖：
+
+- RKMv3 exact delta、gamma 从零学习、delta_path 开关、checkpoint 同步；
+- PAA-W 固定 ring、exact fallback、非零 position offset 与状态交接；
+- PAA-W 与 RKMv3 CUDA Graph 输出和状态一致性；
+- PAA 1.2、PAA-W custom backward 和融合 kernel；
+- KeyBridge 零门控起点与梯度路径；
+- 地标亚平方原型与 `alpha=1` 端点。
+
+运行环境需要 PyTorch；标有 Triton／融合／Graph 的测试需要对应 GPU 与 Triton。V100（sm70）使用 fp32 指针和累加的 kernel 配置。示例：
+
+```bash
+python tests/paa_rkm/test_rkm3_enhanced.py
+python tests/paa_rkm/test_paa_w.py
+python tests/paa_rkm/test_paa_rkm_graph.py
+python tests/paa_rkm/test_paa_w_backward.py  # 需要 Triton
+```

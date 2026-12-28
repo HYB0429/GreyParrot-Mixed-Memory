@@ -1,0 +1,326 @@
+[
+  {
+    "seed": 2027,
+    "variant": "paa_full_rkm",
+    "params": 13682788,
+    "steps": 600,
+    "batch": 4,
+    "seq": 256,
+    "window": 32,
+    "code_window": 64,
+    "tokens_seen": 614400,
+    "val_ce_start": 11.56506,
+    "val_ce_final": 7.67487,
+    "val_ce_best": 7.67487,
+    "position_ce_start": [
+      11.56292,
+      11.5673,
+      11.56459
+    ],
+    "position_ce_final": [
+      7.71582,
+      7.73435,
+      7.64288
+    ],
+    "position_buckets": [
+      "0:W",
+      "W:W+C",
+      "W+C:T"
+    ],
+    "nan_or_nonfinite": 0,
+    "train_seconds": 142.62,
+    "train_tokens_per_sec": 4308.0,
+    "peak_memory_mib": 2451.7,
+    "trace": [
+      {
+        "step": 1,
+        "ce": 11.5608,
+        "gn": 1.178,
+        "sec": 0.5
+      },
+      {
+        "step": 100,
+        "ce": 8.5046,
+        "gn": 0.77,
+        "sec": 23.3
+      },
+      {
+        "step": 200,
+        "ce": 8.4606,
+        "gn": 1.234,
+        "sec": 46.7
+      },
+      {
+        "step": 300,
+        "ce": 7.9778,
+        "gn": 0.759,
+        "sec": 70.0
+      },
+      {
+        "step": 400,
+        "ce": 7.3231,
+        "gn": 1.079,
+        "sec": 94.6
+      },
+      {
+        "step": 500,
+        "ce": 8.0677,
+        "gn": 1.086,
+        "sec": 117.8
+      },
+      {
+        "step": 600,
+        "ce": 7.807,
+        "gn": 1.317,
+        "sec": 141.3
+      }
+    ],
+    "context_ce": {
+      "512": 7.78203,
+      "1024": 7.75082
+    }
+  },
+  {
+    "seed": 2027,
+    "variant": "paa_w_rkm",
+    "params": 13682788,
+    "steps": 600,
+    "batch": 4,
+    "seq": 256,
+    "window": 32,
+    "code_window": 64,
+    "tokens_seen": 614400,
+    "val_ce_start": 11.5654,
+    "val_ce_final": 7.67574,
+    "val_ce_best": 7.67574,
+    "position_ce_start": [
+      11.56292,
+      11.5673,
+      11.56514
+    ],
+    "position_ce_final": [
+      7.72179,
+      7.73557,
+      7.64261
+    ],
+    "position_buckets": [
+      "0:W",
+      "W:W+C",
+      "W+C:T"
+    ],
+    "nan_or_nonfinite": 0,
+    "train_seconds": 168.54,
+    "train_tokens_per_sec": 3645.4,
+    "peak_memory_mib": 2451.7,
+    "trace": [
+      {
+        "step": 1,
+        "ce": 11.5595,
+        "gn": 1.194,
+        "sec": 0.3
+      },
+      {
+        "step": 100,
+        "ce": 8.4966,
+        "gn": 0.761,
+        "sec": 27.2
+      },
+      {
+        "step": 200,
+        "ce": 8.4335,
+        "gn": 1.171,
+        "sec": 54.7
+      },
+      {
+        "step": 300,
+        "ce": 7.9865,
+        "gn": 0.729,
+        "sec": 82.0
+      },
+      {
+        "step": 400,
+        "ce": 7.3275,
+        "gn": 1.102,
+        "sec": 111.5
+      },
+      {
+        "step": 500,
+        "ce": 8.0745,
+        "gn": 1.168,
+        "sec": 139.3
+      },
+      {
+        "step": 600,
+        "ce": 7.8019,
+        "gn": 1.409,
+        "sec": 167.0
+      }
+    ],
+    "context_ce": {
+      "512": 7.78608,
+      "1024": 7.74516
+    }
+  },
+  {
+    "seed": 2027,
+    "variant": "paa_local_rkm",
+    "params": 13682788,
+    "steps": 600,
+    "batch": 4,
+    "seq": 256,
+    "window": 32,
+    "code_window": 64,
+    "tokens_seen": 614400,
+    "val_ce_start": 11.56479,
+    "val_ce_final": 7.69184,
+    "val_ce_best": 7.69184,
+    "position_ce_start": [
+      11.56292,
+      11.56588,
+      11.56474
+    ],
+    "position_ce_final": [
+      7.73074,
+      7.75302,
+      7.65959
+    ],
+    "position_buckets": [
+      "0:W",
+      "W:W+C",
+      "W+C:T"
+    ],
+    "nan_or_nonfinite": 0,
+    "train_seconds": 152.7,
+    "train_tokens_per_sec": 4023.7,
+    "peak_memory_mib": 2451.7,
+    "trace": [
+      {
+        "step": 1,
+        "ce": 11.5594,
+        "gn": 1.237,
+        "sec": 0.3
+      },
+      {
+        "step": 100,
+        "ce": 8.4814,
+        "gn": 0.759,
+        "sec": 25.0
+      },
+      {
+        "step": 200,
+        "ce": 8.4353,
+        "gn": 1.364,
+        "sec": 49.8
+      },
+      {
+        "step": 300,
+        "ce": 7.9938,
+        "gn": 0.677,
+        "sec": 75.0
+      },
+      {
+        "step": 400,
+        "ce": 7.3285,
+        "gn": 1.109,
+        "sec": 101.4
+      },
+      {
+        "step": 500,
+        "ce": 8.0879,
+        "gn": 1.163,
+        "sec": 126.4
+      },
+      {
+        "step": 600,
+        "ce": 7.8385,
+        "gn": 1.457,
+        "sec": 151.2
+      }
+    ],
+    "context_ce": {
+      "512": 7.80882,
+      "1024": 7.76819
+    }
+  },
+  {
+    "seed": 2027,
+    "variant": "paa_l_rkm",
+    "params": 13682804,
+    "steps": 600,
+    "batch": 4,
+    "seq": 256,
+    "window": 32,
+    "code_window": 64,
+    "tokens_seen": 614400,
+    "val_ce_start": 11.56418,
+    "val_ce_final": 7.68674,
+    "val_ce_best": 7.68674,
+    "position_ce_start": [
+      11.56257,
+      11.56559,
+      11.56394
+    ],
+    "position_ce_final": [
+      7.72974,
+      7.74766,
+      7.65378
+    ],
+    "position_buckets": [
+      "0:W",
+      "W:W+C",
+      "W+C:T"
+    ],
+    "nan_or_nonfinite": 0,
+    "train_seconds": 174.58,
+    "train_tokens_per_sec": 3519.4,
+    "peak_memory_mib": 2451.7,
+    "trace": [
+      {
+        "step": 1,
+        "ce": 11.5584,
+        "gn": 1.214,
+        "sec": 0.3
+      },
+      {
+        "step": 100,
+        "ce": 8.4836,
+        "gn": 0.766,
+        "sec": 28.3
+      },
+      {
+        "step": 200,
+        "ce": 8.4222,
+        "gn": 0.944,
+        "sec": 56.2
+      },
+      {
+        "step": 300,
+        "ce": 8.0005,
+        "gn": 0.742,
+        "sec": 84.8
+      },
+      {
+        "step": 400,
+        "ce": 7.3366,
+        "gn": 1.136,
+        "sec": 115.3
+      },
+      {
+        "step": 500,
+        "ce": 8.0609,
+        "gn": 1.028,
+        "sec": 144.3
+      },
+      {
+        "step": 600,
+        "ce": 7.8287,
+        "gn": 1.382,
+        "sec": 173.0
+      }
+    ],
+    "context_ce": {
+      "512": 7.79865,
+      "1024": 7.75214
+    }
+  }
+]

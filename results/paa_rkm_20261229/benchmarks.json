@@ -1,0 +1,100 @@
+{
+  "paa_w_module_train": [
+    {
+      "T": 256,
+      "reference": {
+        "ms": 82.518,
+        "peak_mib": 232.4
+      },
+      "fused": {
+        "ms": 5.201,
+        "peak_mib": 23.2
+      },
+      "speedup": 15.866
+    },
+    {
+      "T": 1024,
+      "reference": {
+        "ms": 126.906,
+        "peak_mib": 681.8
+      },
+      "fused": {
+        "ms": 5.128,
+        "peak_mib": 72.4
+      },
+      "speedup": 24.748
+    },
+    {
+      "T": 4096,
+      "reference": {
+        "ms": 161.676,
+        "peak_mib": 2478.4
+      },
+      "fused": {
+        "ms": 6.579,
+        "peak_mib": 190.1
+      },
+      "speedup": 24.575
+    }
+  ],
+  "small_lm_train": {
+    "reference": {
+      "ms": 294.122,
+      "peak_mib": 1869.4
+    },
+    "fused": {
+      "ms": 234.991,
+      "peak_mib": 1729.6
+    },
+    "speedup": 1.252
+  },
+  "rkm_scan_1024": [
+    {
+      "variant": "exact",
+      "ms": 167.166,
+      "peak_mib": 182.6
+    },
+    {
+      "variant": "neumann2",
+      "ms": 174.142,
+      "peak_mib": 186.8
+    },
+    {
+      "variant": "additive",
+      "ms": 123.845,
+      "peak_mib": 159.7
+    }
+  ],
+  "paa_w_decode": [
+    {
+      "B": 1,
+      "eager_ms_per_token": 3.753395,
+      "graph_ms_per_token": 0.58287,
+      "speedup": 6.439506236382041,
+      "state_mib": 3.5682754516601562
+    },
+    {
+      "B": 4,
+      "eager_ms_per_token": 3.9031849999999997,
+      "graph_ms_per_token": 0.881045,
+      "speedup": 4.4301766652100625,
+      "state_mib": 14.273078918457031
+    }
+  ],
+  "rkm_decode": [
+    {
+      "B": 1,
+      "eager_ms_per_token": 1.7401200000000001,
+      "graph_ms_per_token": 0.14641,
+      "speedup": 11.885253739498667,
+      "state_mib": 0.015625
+    },
+    {
+      "B": 4,
+      "eager_ms_per_token": 1.9243450000000002,
+      "graph_ms_per_token": 0.15765,
+      "speedup": 12.206438312718047,
+      "state_mib": 0.0625
+    }
+  ]
+}

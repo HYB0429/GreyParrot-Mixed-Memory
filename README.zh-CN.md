@@ -193,3 +193,17 @@ GreyParrot-Mixed-Memory/
                   license MITNC-1.0}
 }
 ```
+
+## 9. PAA 1.2、PAA-W 与 RKMv3 增强（2026-12-29）
+
+本仓库现在额外包含独立的研发与增强模块：
+
+- PAA 1.2 Core、Triton prefill／decode 融合与 custom backward：`greyparrot/paa_v12*.py`；
+- 固定精确窗口 W＋压缩码窗口 C 的 PAA-W、融合训练反向与固定 ring 状态：`greyparrot/paa_w*.py`；
+- PAA-W 与 RKM 的固定状态 CUDA Graph：`greyparrot/paa_rkm_graph.py`；
+- RKMv3 精确 delta solver、单 token decode、gamma 从零学习路径与 checkpoint 同步： `greyparrot/rkm3.py`；
+- KeyBridge、亚平方地标原型与 PAA-L 流式读出：`keybridge.py`、`paa_subquadratic.py`、`paa_linear_stream.py`。
+
+最近验收结果：双 seed 小模型中 PAA-W＋RKM 平均 val CE **7.68128**，完整 PAA＋RKM **7.67786**；PAA-W 单模块 T=4096 fwd+bwd 提速 **24.58×**、整小模型提速 **1.252×**；最新 bf16 协议下 1M prefill 为 **1.82s／5.06GiB**。这些是特定小模型与测试协议下的实测，不能直接外推到所有模型规模。
+
+完整报告：[docs/PAA_RKM_FULL_ENHANCE.md](docs/PAA_RKM_FULL_ENHANCE.md)。测试位于 `tests/paa_rkm/`，研究复现脚本位于 `research/paa_rkm/`，结果 JSON 位于 `results/paa_rkm_20261229/`。不提交 checkpoint 或原始训练数据。
