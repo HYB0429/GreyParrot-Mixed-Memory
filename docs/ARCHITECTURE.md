@@ -79,7 +79,22 @@ stages>1 时对残差 R = x − Σ_{s'<s} rec^{(s')} 继续量化
 - 支持整段 `forward` / 状态 `return_state` / `step` 流式；替换模型 spec：`paa1pq` / `paa3pq` / `rkmpq`；
 - 细节、测试与基准见 [PAA_PQ.md](PAA_PQ.md)。
 
-### 2.5 Engram 化：DeepSeek Engram 静态 N-gram 记忆 + AttnEngram-EA（`engram.py` / `paa_engram.py`）
+### 2.5 查表式 AttnEngram-LUT（`paa_lut.py`，Engram 思想）
+
+把窗口外的历史 KV 从「量化码 + 码本重建」换成 **哈希地址直接查 KV 表**：
+
+```
+a_j = hash(x_{j-n+1}, …, x_j) mod M        # 后缀 n-gram、层专属奇乘子、素数行数、可预取
+K_j = E_K[a_j],  V_j = E_V[a_j]            # E_K, E_V ∈ R^{M × H × dh}，可学习参数
+j ∈ (t−W, t] → 精确 q_t·k_j ； j ≤ t−W → q_t·norm(E_K[a_j])
+```
+
+- 历史 KV 状态 **0 B**（只存地址 4 B/token，或从 ids 重算）；无重建误差；表容量 M 可线性扩展；
+- 梯度只落在被访问的表行（稀疏更新）；`prefetch(ids)` 给出 Engram 式确定性预取接口；
+- 定位：n-gram 静态长期记忆；in-context 细节仍由窗口 W 覆盖；
+- 细节/测试见 [PAA_LUT.md](PAA_LUT.md)。
+
+### 2.6 Engram 化：DeepSeek Engram 静态 N-gram 记忆 + AttnEngram-EA（`engram.py` / `paa_engram.py`）
 
 DeepSeek Engram（arXiv:2601.07372）与 AttnEngram 是互补的两种记忆：
 

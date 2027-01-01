@@ -61,6 +61,12 @@ GreyParrot layer (replaced token mixer)
   kinds — static N-gram lookup (residual stream like DeepSeek Engram, or as a per-position KV slot
   competing in the same attention softmax) + dynamic KV codebook (AttnEngram-PQ). See
   [docs/ENGRAM.md](docs/ENGRAM.md).
+- **AttnEngram-LUT (lookup-table version — the Engram idea itself)**: `greyparrot/paa_lut.py` replaces
+  the quantised code+codebook with **hash-addressed lookup**: `addr = hash(suffix n-gram) mod M` (prime,
+  per-layer multipliers, deterministic / prefetchable) → `K_j = E_K[addr]`, `V_j = E_V[addr]` from a
+  learnable `(M × H × dh)` KV table. History KV state = **0 bytes** (only 4 B/token addresses, or 0
+  if recomputed) vs 152 B/token for PQ; no reconstruction error; table capacity scales linearly; sparse
+  per-row gradient updates. See [docs/PAA_LUT.md](docs/PAA_LUT.md).
 
 ### 1.2 PAA (Pointer-Addressed Attention, associative memory)
 
@@ -176,6 +182,7 @@ Full runnable scripts: `examples/load_greyqwen35.py`, `examples/load_greyllama32
 - `rkm` layers: `RKMv2` (`greyparrot/rkm.py`)
 - `paa` layers: `PAALookupFusion` (`greyparrot/paa.py`, i.e. PAA + AttnEngram)
 - `paapq` layers: `AttnEngramPQ` (`greyparrot/paa_pq.py`, product-quantised AttnEngram; spec `paa1pq` / `paa3pq` / `rkmpq`)
+- Lookup-table layers: `AttnEngramLUT` (`greyparrot/paa_lut.py`) — hash-addressed KV table, no quantised codes
 - Engram modules: `EngramBranch` / `CompressedVocab` / `NgramHasher` (`greyparrot/engram.py`) and
   `AttnEngramEA` (`greyparrot/paa_engram.py`); `AttnEngramPQ.forward/step` accept an optional
   `mem_kv=(mk, mv)` per-position memory slot (backward compatible, `None` by default)
@@ -195,6 +202,7 @@ GreyParrot-Mixed-Memory/
 │   ├─ PAA_Q.md                   # PAA-Q code format: 27 → 8 / 6 / 2 B/head (Chinese)
 │   ├─ PAA_PQ.md                  # AttnEngram-PQ: product-quantised codebook (19 B/head, learnable + k-means)
 │   ├─ ENGRAM.md                  # DeepSeek Engram faithful module + AttnEngram-EA (static N-gram + dynamic KV)
+│   ├─ PAA_LUT.md                 # AttnEngram-LUT: hash-addressed lookup KV table (0 B history KV)
 │   └─ RESULTS.md                 # all experimental tables (Chinese)
 ├─ greyparrot/
 │   ├─ paa.py                     # PAA = Pointer-Addressed Attention (AttnEngram lookup KV)
@@ -203,6 +211,7 @@ GreyParrot-Mixed-Memory/
 │   ├─ paa_pq.py                  # AttnEngram-PQ: product-quantised codebooks, k-means init, streaming step
 │   ├─ engram.py                  # DeepSeek Engram: compressed vocab, n-gram hash, gate, short conv
 │   ├─ paa_engram.py              # AttnEngram-EA: static N-gram + dynamic KV codebook (residual/attn/both)
+│   ├─ paa_lut.py                 # AttnEngram-LUT: hash-addressed KV lookup table (Engram idea)
 │   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2 (chunk-parallel)
 │   ├─ csa2_lite.py               # control baseline: CSA2-lite
 │   ├─ qwen35_replace.py          # Qwen3.5-0.8B partial replacement (PartialModel, SPECS)

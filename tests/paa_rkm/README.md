@@ -11,6 +11,8 @@
 - RKM 加速版 `RKMv2Fast` / `RKMv3Fast`：向量化前缀扫描、Δ exact 解、step 解码、γ 直通梯度（CPU/CUDA 均可跑）；
 - AttnEngram-PQ（`test_paa_pq.py`）：乘积量化编解码互逆、因果性、forward/step 等价（含全 exact 与混合回退）、
   k-means 码本拟合、梯度、字节账（CPU/CUDA 均可跑）。
+- AttnEngram-LUT（`test_paa_lut.py`）：哈希地址查表 KV（手算参考、因果、forward==step、
+  ngram/多头哈希语义、稀疏梯度、字节账）。
 - DeepSeek Engram（`test_engram.py`）：词表压缩、N-gram 多头哈希（与朴素实现逐项比对、预取）、
   多头嵌入表、因果短卷积、上下文门控、多分支、forward/step 等价、梯度、参数分组；
   AttnEngram-EA（residual/attn/both 三模式）forward/step 等价、因果、静态记忆生效。
@@ -25,4 +27,5 @@ python tests/paa_rkm/test_paa_w_backward.py  # 需要 Triton
 python tests/paa_rkm/test_rkm_fast.py          # CPU 或 CUDA 均可
 python tests/paa_rkm/test_paa_pq.py            # CPU 或 CUDA 均可
 python tests/paa_rkm/test_engram.py            # CPU 或 CUDA 均可
+python tests/paa_rkm/test_paa_lut.py           # CPU 或 CUDA 均可
 ```
