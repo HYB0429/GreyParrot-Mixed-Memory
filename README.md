@@ -203,6 +203,7 @@ GreyParrot-Mixed-Memory/
 │   ├─ PAA_PQ.md                  # AttnEngram-PQ: product-quantised codebook (19 B/head, learnable + k-means)
 │   ├─ ENGRAM.md                  # DeepSeek Engram faithful module + AttnEngram-EA (static N-gram + dynamic KV)
 │   ├─ PAA_LUT.md                 # AttnEngram-LUT: hash-addressed lookup KV table (0 B history KV)
+│   ├─ LONG_RETRIEVAL.md          # Long-range retrieval probe: accuracy vs distance, state bytes, latency
 │   └─ RESULTS.md                 # all experimental tables (Chinese)
 ├─ greyparrot/
 │   ├─ paa.py                     # PAA = Pointer-Addressed Attention (AttnEngram lookup KV)

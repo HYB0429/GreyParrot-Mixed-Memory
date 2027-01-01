@@ -182,6 +182,7 @@ GreyParrot-Mixed-Memory/
 
 - [ ] 长训练收敛：Qwen 侧 rkm12/rkm18 × 900–3000 步；Llama 侧 paa1/paa3s/mix3 × 900/1500 步
 - [x] AttnEngram-PQ（乘积量化码本）：K/V 各一套可学习码本、残差多阶段、k-means 初始化；CPU 测试 7 项通过（编码互逆、因果、forward==step、全 exact 等价、梯度、字节账）；合成基准 8 B/向量误差 0.70 优于原版 12 B 的 0.93 —— 见 [docs/PAA_PQ.md](docs/PAA_PQ.md)
+- [x] 长程检索效率探针（`research/paa_rkm/bench_long_retrieval.py`）：合成 KV 探针下 T=2048、D=1980 时 PQ 8×256（38 B/token）与 LUT 静态表（0 B 历史 KV）top-1 均为 100%，窗口外余弦 PQ≈0.81、LUT 静态=1.00；动态 LUT（未记忆的 KV）窗口外失效——见 [docs/LONG_RETRIEVAL.md](docs/LONG_RETRIEVAL.md)
 - [x] AttnEngram-LUT（查表式 AttnEngram）：`addr = hash(后缀 n-gram) mod M` → 查可学习 KV 表；历史 KV 状态 0 B、无重建误差、梯度稀疏更新；CPU 测试 11 项通过（手算参考、因果、forward==step、稀疏梯度、字节账）—— 见 [docs/PAA_LUT.md](docs/PAA_LUT.md)
 - [x] DeepSeek Engram 忠实实现（`greyparrot/engram.py`）与 AttnEngram-EA（`greyparrot/paa_engram.py`）：词表压缩、多头 n-gram 哈希、上下文感知门控、共享 W_V 多分支、因果短卷积、预取接口、流式 step；CPU 测试 13 项通过（哈希与朴素实现逐项一致、forward==step、因果、梯度、参数分组）—— 见 [docs/ENGRAM.md](docs/ENGRAM.md)
 - [x] PAA 码格式量化（PAA-Q）：int8 槽位索引 + 单权重 fp16/fp8 → 216 → **64 / 48 B/token/表**（8 头）。GPU 1.2M 1500+1500 复验：v2 valCE +0.001，rec 1.00/1.00/0.81/0.92；v3 valCE +0.010，rec 1.00×4；K=1（16 B）伤检索（rec 0.63–0.77）—— 见 [docs/PAA_Q.md](docs/PAA_Q.md)
