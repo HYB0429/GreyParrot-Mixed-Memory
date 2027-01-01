@@ -29,6 +29,13 @@
           查表拿不到这条序列的 needle（这是静态记忆的适用边界，诚实记录）
         · 静态任务（Task B）：把 needle 对应的表行写成 (K=e1, V=value)，代表
           「n-gram 身份 → 已记住的 KV」；考察查表在任意距离的召回与开销
+    hyb_*     AttnEngramHybrid（LUT + PQ 结合 + 门控混合）
+        · hyb_resadd       = LUT 基底 + PQ 编残差（residual_add）
+        · hyb_resadd_g4c64 = 同上但 PQ 低码率（4 子空间 × 64 码，11 B/head）
+        · hyb_kvgate       = 绝对码 + KV 空间可学习门控插值 λ（初值 0.5）
+        · hyb_attnresid    = 绝对码 + 双分支读出 + 注意力残差门控 g（初值 σ(0)=0.5）
+        · hyb_resattn      = 残差码 + 双分支读出 + 注意力残差门控
+        · *_static         = 静态任务：把 needle 行写进 LUT 表后再评
 
 ## 指标
 
@@ -62,6 +69,8 @@ from greyparrot.paa_pq import (AttnEngramPQ, PAAPQConfig,
                                pq_bytes_per_token_head, pq_state_bytes_total)
 from greyparrot.paa_lut import (AttnEngramLUT, PAALUTConfig,
                                 lut_state_bytes_total)
+from greyparrot.paa_hybrid import (AttnEngramHybrid, PAAHybridConfig,
+                                   hybrid_state_bytes_total)
 
 D = 128          # d_model
 H = 2            # 头数（每头 dh=64；key 通道与前 64 维对齐，value 通道与后 64 维对齐）
@@ -168,9 +177,17 @@ def fill_lut_table(m: AttnEngramLUT, ids, pos, vals, val_emb):
 
 
 # ---------------------------------------------------------------- 评估
+def needs_ids(m):
+    return isinstance(m, (AttnEngramLUT, AttnEngramHybrid))
+
+
+def fwd(m, x, ids):
+    return m(x, ids) if needs_ids(m) else m(x)
+
+
 @torch.no_grad()
-def score(m, x, ids, vals, val_emb, is_lut: bool):
-    out = m(x, ids) if is_lut else m(x)
+def score(m, x, ids, vals, val_emb):
+    out = fwd(m, x, ids)
     y = out[:, -1, DH:]
     logits = y @ val_emb.T
     pred = logits.argmax(-1)
@@ -186,6 +203,22 @@ def fit_pq(m: AttnEngramPQ, val_emb, seed=0):
     x, ids, _ = make_batch(B, T, dists, vals, val_emb, seed=seed + 1)
     qkv = m.qkv(x).view(B, T, 3, H, DH)
     m.fit_codebook(qkv[:, :, 1], qkv[:, :, 2], max_samples=4096, seed=0)
+    return m
+
+
+def fit_hybrid(m: AttnEngramHybrid, val_emb, seed=0):
+    """用合成数据拟合 hybrid 的 PQ 码本（residual 模式对残差 k−LUT 拟合）。"""
+    g = torch.Generator().manual_seed(seed)
+    B, T = 8, 512
+    dists = torch.randint(1, 300, (B,), generator=g).tolist()
+    vals = torch.randint(0, NV, (B,), generator=g).tolist()
+    x, ids, _ = make_batch(B, T, dists, vals, val_emb, seed=seed + 1)
+    with torch.no_grad():
+        qkv = m.qkv(x).view(B, T, 3, H, DH)
+        addr = m.address(ids)
+        lk = m.lookup_k(addr)
+        lv = m.lookup_v(addr)
+    m.fit_codebook(qkv[:, :, 1], qkv[:, :, 2], lk, lv, max_samples=4096, seed=0)
     return m
 
 
@@ -228,12 +261,31 @@ def build_variants(quick=False):
                                    table_rows=8192, n_hash=1, vocab_bound=256,
                                    use_rel_pos=False))
     variants['lut'] = wire(m)
+    for name, kw in (
+        ('hyb_resadd', dict(code_mode='residual', mix_mode='residual_add',
+                            pq_subspaces=8, pq_codes=256)),
+        ('hyb_resadd_g4c64', dict(code_mode='residual', mix_mode='residual_add',
+                                  pq_subspaces=4, pq_codes=64)),
+        ('hyb_kvgate', dict(code_mode='absolute', mix_mode='kv_gate',
+                            pq_subspaces=8, pq_codes=256)),
+        ('hyb_attnresid', dict(code_mode='absolute', mix_mode='attn_resid',
+                               pq_subspaces=8, pq_codes=256)),
+        ('hyb_resattn', dict(code_mode='residual', mix_mode='attn_resid',
+                             pq_subspaces=8, pq_codes=256)),
+    ):
+        m = AttnEngramHybrid(PAAHybridConfig(d_model=D, n_heads=H, window=W, ngram=2,
+                                             table_rows=8192, n_hash=1, vocab_bound=256,
+                                             use_rel_pos=False, fallback_threshold=1e9,
+                                             **kw))
+        variants[name] = wire(m)
     return variants
 
 
 def run_accuracy(variants, val_emb, lengths, dists_by_T, reps):
     res = {}
-    names = list(variants.keys()) + ['lut_static']
+    static_list = [(n + '_static', m) for n, m in variants.items()
+                   if isinstance(m, (AttnEngramLUT, AttnEngramHybrid))]
+    names = list(variants.keys()) + [n for n, _ in static_list]
     for T in lengths:
         dists = [d for d in dists_by_T[T] if d < T - 1]
         B = len(dists)
@@ -244,28 +296,29 @@ def run_accuracy(variants, val_emb, lengths, dists_by_T, reps):
             x, ids, pos = make_batch(B, T, dists, vals, val_emb, seed=2000 + r)
             target = torch.tensor(vals)
             # ---- Task A：动态 KV（LUT 表保持随机，不写入） ----
-            for n in variants:
-                m = variants[n]
-                pred, c = score(m, x, ids, vals, val_emb, is_lut=(n == 'lut'))
+            for n, m in variants.items():
+                pred, c = score(m, x, ids, vals, val_emb)
                 acc[n].append((pred == target).float())
                 cos[n].append(c)
-            # ---- Task B：静态表（LUT 写入 needle 行；逐条 B=1 避免跨样本地址冲突） ----
-            lut = variants['lut']
-            pa, pc = [], []
-            for bi in range(B):
-                with torch.no_grad():
-                    tk = lut.tables_k[0].clone()
-                    tv = lut.tables_v[0].clone()
-                fill_lut_table(lut, ids[bi:bi + 1], pos[bi:bi + 1], vals[bi:bi + 1], val_emb)
-                pred, c = score(lut, x[bi:bi + 1], ids[bi:bi + 1],
-                                vals[bi:bi + 1], val_emb, is_lut=True)
-                pa.append((pred == target[bi:bi + 1]).float())
-                pc.append(c)
-                with torch.no_grad():
-                    lut.tables_k[0].copy_(tk)
-                    lut.tables_v[0].copy_(tv)
-            acc['lut_static'].append(torch.cat(pa))
-            cos['lut_static'].append(torch.cat(pc))
+            # ---- Task B：静态表（写入 needle 行；逐条 B=1 避免跨样本地址冲突） ----
+            for sname, m in static_list:
+                pa, pc = [], []
+                for bi in range(B):
+                    with torch.no_grad():
+                        backup = [[t.clone() for t in m.tables_k],
+                                  [t.clone() for t in m.tables_v]]
+                    fill_lut_table(m, ids[bi:bi + 1], pos[bi:bi + 1],
+                                   vals[bi:bi + 1], val_emb)
+                    pred, c = score(m, x[bi:bi + 1], ids[bi:bi + 1],
+                                    vals[bi:bi + 1], val_emb)
+                    pa.append((pred == target[bi:bi + 1]).float())
+                    pc.append(c)
+                    with torch.no_grad():
+                        for i in range(len(m.tables_k)):
+                            m.tables_k[i].copy_(backup[0][i])
+                            m.tables_v[i].copy_(backup[1][i])
+                acc[sname].append(torch.cat(pa))
+                cos[sname].append(torch.cat(pc))
         out = {}
         for n in names:
             a = torch.stack(acc[n])          # (reps, B)
@@ -289,15 +342,14 @@ def run_latency(variants, lengths, reps=3):
         x = torch.randn(1, T, D)
         ids = torch.randint(0, 64, (1, T))
         for n, m in variants.items():
-            is_lut = (n == 'lut')
             m.eval()
             with torch.no_grad():
                 for _ in range(2):                          # warmup
-                    _ = m(x, ids) if is_lut else m(x)
+                    _ = fwd(m, x, ids)
                 ts = []
                 for _ in range(reps):
                     t0 = time.perf_counter()
-                    _ = m(x, ids) if is_lut else m(x)
+                    _ = fwd(m, x, ids)
                     ts.append(time.perf_counter() - t0)
             res.setdefault(n, {})[str(T)] = round(float(min(ts)) * 1000, 1)
         print(f'[lat] T={T} done', flush=True)
@@ -321,6 +373,11 @@ def state_bytes_table(T=32768):
     d = lut_state_bytes_total(T, H=H, dh=DH, W=W, n_hash=1)
     rows.append(('lut', d['total'], d['per_token']))
     rows.append(('lut(addr=0)', d['window_bytes'], 0))
+    for name, G in (('hyb_resadd', 8), ('hyb_resadd_g4c64', 4),
+                    ('hyb_kvgate', 8), ('hyb_attnresid', 8), ('hyb_resattn', 8)):
+        d = hybrid_state_bytes_total(T, H=H, dh=DH, W=W, subspaces=G, stages=1,
+                                     n_hash=1, addr_bytes=4)
+        rows.append((name, d['total'], d['per_token']))
     return [{'variant': n, 'bytes_total_T': int(t), 'bytes_per_token': int(pt)} for n, t, pt in rows]
 
 
@@ -328,6 +385,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--quick', action='store_true')
     ap.add_argument('--out', default=str(ROOT / 'results' / 'paa_rkm_20270101'))
+    ap.add_argument('--name', default='long_retrieval')
     ap.add_argument('--no-latency', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -343,6 +401,8 @@ def main():
             fit_pq(m, val_emb)
         elif n == 'paa':
             fit_basis(m, val_emb)
+        elif isinstance(m, AttnEngramHybrid):
+            fit_hybrid(m, val_emb)
     for m in variants.values():
         m.eval()
 
@@ -391,7 +451,7 @@ def main():
     for r in sb:
         print(f'{r["variant"]:12s} total={r["bytes_total_T"]:>10,d} B  per_token={r["bytes_per_token"]:>5,d} B')
 
-    path = os.path.join(a.out, 'long_retrieval.json')
+    path = os.path.join(a.out, a.name + '.json')
     json.dump(result, open(path, 'w'), indent=2)
     print('\nsaved', path)
 

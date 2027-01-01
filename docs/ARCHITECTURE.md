@@ -94,6 +94,24 @@ j ∈ (t−W, t] → 精确 q_t·k_j ； j ≤ t−W → q_t·norm(E_K[a_j])
 - 定位：n-gram 静态长期记忆；in-context 细节仍由窗口 W 覆盖；
 - 细节/测试见 [PAA_LUT.md](PAA_LUT.md)。
 
+### 2.5.1 LUT + PQ 结合：AttnEngram-Hybrid（`paa_hybrid.py`）
+
+LUT（静态先验）与 PQ（动态压缩）互补，Hybrid 把两条通道合成一个模块：
+
+```
+residual_add:  K̂_j = E_K[a_j] + PQ_k(k_j − E_K[a_j])      # 表=粗码本，PQ 编残差（码级结合）
+kv_gate:       K̃_j = K̂_j^PQ + λ_k ⊙ (E_K[a_j] − K̂_j^PQ)   # λ=σ(gate_logit) 逐 head/通道
+attn_resid:    y_dyn  = softmax(窗口 + PQ 历史)              # 动态分支
+               y_stat = softmax(窗口 + LUT 历史)              # 静态分支
+               g_t = σ(w_q·q̂_t + w_y·ŷ_dyn_t + b)            # 注意力残差门控（逐 token）
+               y_t = y_dyn + g_t ⊙ (y_stat − y_dyn)
+```
+
+- 字节账：PQ 码 `H·(2S+3)` B/token + 地址 `n_hash·4` B/token（G=8, H=2 时 42 B/token）；
+- `residual_add` 需 `code_mode="residual"`、`kv_gate` 需 `code_mode="absolute"`、`attn_resid` 两者皆可；
+- 声明的极限：门控取极端值时模块严格退化为纯 LUT 或纯 PQ（测试覆盖）；
+- 细节、测试与探针结果见 [PAA_HYBRID.md](PAA_HYBRID.md)。
+
 ### 2.6 Engram 化：DeepSeek Engram 静态 N-gram 记忆 + AttnEngram-EA（`engram.py` / `paa_engram.py`）
 
 DeepSeek Engram（arXiv:2601.07372）与 AttnEngram 是互补的两种记忆：

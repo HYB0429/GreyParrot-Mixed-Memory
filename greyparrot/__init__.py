@@ -8,6 +8,7 @@ Components:
                                          context-aware gate, short causal conv, multi-branch shared value
   * AttnEngram-EA (paa_engram.py)      — Engram-augmented AttnEngram: static N-gram + dynamic KV codebook
   * AttnEngram-LUT (paa_lut.py)        — lookup-table AttnEngram: hash-address O(1) KV table (Engram idea)
+  * AttnEngram-Hybrid (paa_hybrid.py)  — LUT + PQ combined: residual codes / KV gate / attention-residual gate
 """
 
 from .paa import PAALookupFusion, PAATableConfig
@@ -20,6 +21,8 @@ from .engram import (CompressedVocab, NgramHasher, MultiHeadEmbedding, ShortConv
 from .paa_engram import AttnEngramEA, PAAEngramConfig
 from .paa_lut import (AttnEngramLUT, PAALUTConfig, lut_table_sizes,
                       lut_table_params, lut_table_bytes, lut_state_bytes_total)
+from .paa_hybrid import (AttnEngramHybrid, PAAHybridConfig,
+                         hybrid_bytes_per_token_head, hybrid_state_bytes_total)
 from .qwen35_replace import load_partial as load_greyqwen35_partial, PartialModel as Qwen35PartialModel
 from .llama32_replace import load_partial as load_greyllama_partial, PartialModel as LlamaPartialModel
 
@@ -34,6 +37,8 @@ __all__ = [
     "AttnEngramEA", "PAAEngramConfig",
     "AttnEngramLUT", "PAALUTConfig", "lut_table_sizes", "lut_table_params",
     "lut_table_bytes", "lut_state_bytes_total",
+    "AttnEngramHybrid", "PAAHybridConfig", "hybrid_bytes_per_token_head",
+    "hybrid_state_bytes_total",
     "load_greyqwen35_partial", "Qwen35PartialModel",
     "load_greyllama_partial", "LlamaPartialModel",
 ]

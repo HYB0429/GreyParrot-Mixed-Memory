@@ -13,8 +13,9 @@
 - `final_long_regression.py`：真实 1M prefill state、长位置 Graph 和 RKM 位置回归。
 - `aggregate_quality.py`：聚合双 seed 结果；其默认 root 也需按输出目录修改。
 - `bench_long_retrieval.py`：长程检索效率探针（CPU、无需训练）：合成 KV 探针下对比
-  full / window / PAA-basis / AttnEngram-PQ / AttnEngram-LUT（动态与静态表）的
-  距离-准确率/余弦、state 字节与 forward 延迟；结果见 `../../docs/LONG_RETRIEVAL.md`。
+  full / window / PAA-basis / AttnEngram-PQ / AttnEngram-LUT / AttnEngram-Hybrid（LUT+PQ 的
+  residual_add / kv_gate / attn_resid 及静态表）的距离-准确率/余弦、state 字节与 forward 延迟；
+  结果见 `../../docs/LONG_RETRIEVAL.md` 与 `../../docs/PAA_HYBRID.md`。
 
 所有 benchmark 结果同时保存在 `results/paa_rkm_20261229/`，测试断言与实测数值见 `docs/PAA_RKM_FULL_ENHANCE.md`。
 

@@ -67,6 +67,15 @@ GreyParrot layer (replaced token mixer)
   learnable `(M × H × dh)` KV table. History KV state = **0 bytes** (only 4 B/token addresses, or 0
   if recomputed) vs 152 B/token for PQ; no reconstruction error; table capacity scales linearly; sparse
   per-row gradient updates. See [docs/PAA_LUT.md](docs/PAA_LUT.md).
+- **AttnEngram-Hybrid (LUT + PQ, gated mixing)**: `greyparrot/paa_hybrid.py` combines both memory
+  channels — the LUT table acts as a coarse prior / free codebook and PQ codes what it misses:
+  - `residual_add`: `K̂ = E_K[addr] + PQ(k − E_K[addr])` (table as coarse codebook, PQ codes the residual);
+  - `kv_gate`: learnable per-head/per-channel gate interpolating history KV between PQ code and LUT row;
+  - `attn_resid`: two softmax branches (dynamic PQ history vs. static LUT history) mixed by a
+    **per-token gate conditioned on the query and the dynamic attention output**
+    `y = y_dyn + g·(y_stat − y_dyn)`.
+  Costs 4 B/token more than PQ for the addresses (42 B/token for G=8, 2 heads). Bounded/exact
+  semantics unchanged; tests + long-range probe in [docs/PAA_HYBRID.md](docs/PAA_HYBRID.md).
 
 ### 1.2 PAA (Pointer-Addressed Attention, associative memory)
 
@@ -183,6 +192,7 @@ Full runnable scripts: `examples/load_greyqwen35.py`, `examples/load_greyllama32
 - `paa` layers: `PAALookupFusion` (`greyparrot/paa.py`, i.e. PAA + AttnEngram)
 - `paapq` layers: `AttnEngramPQ` (`greyparrot/paa_pq.py`, product-quantised AttnEngram; spec `paa1pq` / `paa3pq` / `rkmpq`)
 - Lookup-table layers: `AttnEngramLUT` (`greyparrot/paa_lut.py`) — hash-addressed KV table, no quantised codes
+- Hybrid layers: `AttnEngramHybrid` (`greyparrot/paa_hybrid.py`) — LUT + PQ combined (residual / kv_gate / attention-residual gate)
 - Engram modules: `EngramBranch` / `CompressedVocab` / `NgramHasher` (`greyparrot/engram.py`) and
   `AttnEngramEA` (`greyparrot/paa_engram.py`); `AttnEngramPQ.forward/step` accept an optional
   `mem_kv=(mk, mv)` per-position memory slot (backward compatible, `None` by default)
@@ -203,6 +213,7 @@ GreyParrot-Mixed-Memory/
 │   ├─ PAA_PQ.md                  # AttnEngram-PQ: product-quantised codebook (19 B/head, learnable + k-means)
 │   ├─ ENGRAM.md                  # DeepSeek Engram faithful module + AttnEngram-EA (static N-gram + dynamic KV)
 │   ├─ PAA_LUT.md                 # AttnEngram-LUT: hash-addressed lookup KV table (0 B history KV)
+│   ├─ PAA_HYBRID.md              # AttnEngram-Hybrid: LUT + PQ combined, gated mixing (attn-residual gate)
 │   ├─ LONG_RETRIEVAL.md          # Long-range retrieval probe: accuracy vs distance, state bytes, latency
 │   └─ RESULTS.md                 # all experimental tables (Chinese)
 ├─ greyparrot/
@@ -213,6 +224,7 @@ GreyParrot-Mixed-Memory/
 │   ├─ engram.py                  # DeepSeek Engram: compressed vocab, n-gram hash, gate, short conv
 │   ├─ paa_engram.py              # AttnEngram-EA: static N-gram + dynamic KV codebook (residual/attn/both)
 │   ├─ paa_lut.py                 # AttnEngram-LUT: hash-addressed KV lookup table (Engram idea)
+│   ├─ paa_hybrid.py              # AttnEngram-Hybrid: LUT + PQ (residual code / KV gate / attention-residual gate)
 │   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2 (chunk-parallel)
 │   ├─ csa2_lite.py               # control baseline: CSA2-lite
 │   ├─ qwen35_replace.py          # Qwen3.5-0.8B partial replacement (PartialModel, SPECS)
