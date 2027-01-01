@@ -14,3 +14,5 @@
 - `aggregate_quality.py`：聚合双 seed 结果；其默认 root 也需按输出目录修改。
 
 所有 benchmark 结果同时保存在 `results/paa_rkm_20261229/`，测试断言与实测数值见 `docs/PAA_RKM_FULL_ENHANCE.md`。
+
+Qwen3.5-0.8B 上的 PAA 训练、诊断与滑窗实验脚本见 [`../qwen35_paa_0_8b/`](../qwen35_paa_0_8b/)，报告见 `docs/QWEN35_PAA_0_8B.md`，结果见 `results/paa_rkm_20261231/`。

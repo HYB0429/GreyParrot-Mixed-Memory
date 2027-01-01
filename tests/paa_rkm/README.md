@@ -7,7 +7,8 @@
 - PAA-W 与 RKMv3 CUDA Graph 输出和状态一致性；
 - PAA 1.2、PAA-W custom backward 和融合 kernel；
 - KeyBridge 零门控起点与梯度路径；
-- 地标亚平方原型与 `alpha=1` 端点。
+- 地标亚平方原型与 `alpha=1` 端点；
+- RKM 加速版 `RKMv2Fast` / `RKMv3Fast`：向量化前缀扫描、Δ exact 解、step 解码、γ 直通梯度（CPU/CUDA 均可跑）。
 
 运行环境需要 PyTorch；标有 Triton／融合／Graph 的测试需要对应 GPU 与 Triton。V100（sm70）使用 fp32 指针和累加的 kernel 配置。示例：
 
@@ -16,4 +17,5 @@ python tests/paa_rkm/test_rkm3_enhanced.py
 python tests/paa_rkm/test_paa_w.py
 python tests/paa_rkm/test_paa_rkm_graph.py
 python tests/paa_rkm/test_paa_w_backward.py  # 需要 Triton
+python tests/paa_rkm/test_rkm_fast.py          # CPU 或 CUDA 均可
 ```

@@ -207,3 +207,10 @@ GreyParrot-Mixed-Memory/
 最近验收结果：双 seed 小模型中 PAA-W＋RKM 平均 val CE **7.68128**，完整 PAA＋RKM **7.67786**；PAA-W 单模块 T=4096 fwd+bwd 提速 **24.58×**、整小模型提速 **1.252×**；最新 bf16 协议下 1M prefill 为 **1.82s／5.06GiB**。这些是特定小模型与测试协议下的实测，不能直接外推到所有模型规模。
 
 完整报告：[docs/PAA_RKM_FULL_ENHANCE.md](docs/PAA_RKM_FULL_ENHANCE.md)。测试位于 `tests/paa_rkm/`，研究复现脚本位于 `research/paa_rkm/`，结果 JSON 位于 `results/paa_rkm_20261229/`。不提交 checkpoint 或原始训练数据。
+
+## 10. RKM 扫描加速与 Qwen3.5-0.8B PAA 实验（2026-12-31）
+
+- `greyparrot/rkm_fast.py`：`RKMv2Fast` / `RKMv3Fast`。additive（γ=0）路径用向量化 Hillis–Steele 前缀扫描，chunk 间没有 Python 循环；Δ 路径缓存三角掩码，支持 `delta_solver='exact'`（`(I+γL)U=rhs`）与 `'neumann2'`；`RKMv3Fast.step` 补齐 v3 单 token 解码并把 7 个投影合并为 1 次 GEMM。RTX 2080 Ti（batch 1）实测 T=8192 **97.7 ms → 3.2 ms（30.3×）**；输出/状态 maxdiff ~1e-6，梯度 maxdiff 3.7e-9。另修两处：尾部 padding 不再清零末态；γ 门控改为直通 clamp（原 `torch.clamp` 在 0 处梯度为 0，γ 实际学不动），可从 0 学起。
+- Qwen3.5-0.8B PAA 实验（只训码本、LoRA+码本联合训练、K/V 重建诊断、k-means / 残差 VQ / PQ 编码对比、精确窗口混合）：与冻结基座的 val CE 差从 **+2.33 降到 +0.22**；瓶颈在码本容量（64 槽 top-4，K 相对误差 0.74–0.83，槽位熵接近均匀）；PQ 8×256（8 B/向量，原 24 B）把相对误差再降约 0.1。
+
+完整报告：[docs/QWEN35_PAA_0_8B.md](docs/QWEN35_PAA_0_8B.md)；脚本：`research/qwen35_paa_0_8b/`；数值摘要：`results/paa_rkm_20261231/qwen35_paa_0_8b_summary.json`；测试：`tests/paa_rkm/test_rkm_fast.py`。

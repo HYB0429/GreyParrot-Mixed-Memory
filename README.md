@@ -248,3 +248,22 @@ Additional research and optimized modules are now included without changing the 
 Recent measured results in the specified small-model protocols: two-seed PAA-W+RKM val CE **7.68128** versus **7.67786** for full PAA+RKM; PAA-W module fwd+bwd speedup **24.58×** at T=4096 but **1.252×** for the full small model; latest 1M bf16 prefill **1.82s / 5.06GiB**. These results are protocol-specific and are not general model-scale claims.
 
 Full report: [docs/PAA_RKM_FULL_ENHANCE.md](docs/PAA_RKM_FULL_ENHANCE.md) (Chinese). Tests: `tests/paa_rkm/`; research scripts: `research/paa_rkm/`; measured JSON files: `results/paa_rkm_20261229/`. Checkpoints and training data are not committed.
+
+## 10. RKM fast scan and Qwen3.5-0.8B PAA study (2026-12-31)
+
+- `greyparrot/rkm_fast.py`: `RKMv2Fast` / `RKMv3Fast`. The additive (γ=0) path runs a
+  fully vectorized Hillis-Steele prefix scan over chunks (no Python loop over T); the Δ path
+  keeps cached triangular masks with `delta_solver='exact'` (`(I+γL)U=rhs`) or `'neumann2'`;
+  `RKMv3Fast.step` adds the missing v3 single-token decode and fuses 7 projections into one GEMM.
+  RTX 2080 Ti (batch 1): T=8192 **97.7 ms → 3.2 ms (30.3×)**; output/state maxdiff ~1e-6,
+  gradient maxdiff 3.7e-9. Two fixes: tail padding no longer zeroes the final state, and the γ
+  gate uses a straight-through clamp so γ can actually learn from 0 (plain `torch.clamp` has zero
+  gradient at the boundary, freezing γ at its 0 init).
+- Qwen3.5-0.8B PAA experiments (codebook-only training, LoRA+codebook joint training, K/V
+  reconstruction diagnostics, k-means / residual-VQ / PQ encoding comparison, exact-window hybrid):
+  val CE gap to the frozen base drops from **+2.33 → +0.22**; the bottleneck is codebook capacity
+  (64 slots × top-4, relative K error 0.74–0.83 with near-uniform slot entropy), and PQ 8×256
+  (8 B/vector, down from 24 B) cuts relative error by another ~0.1.
+
+Full report: [docs/QWEN35_PAA_0_8B.md](docs/QWEN35_PAA_0_8B.md); scripts: `research/qwen35_paa_0_8b/`;
+summary JSON: `results/paa_rkm_20261231/qwen35_paa_0_8b_summary.json`; test: `tests/paa_rkm/test_rkm_fast.py`.
