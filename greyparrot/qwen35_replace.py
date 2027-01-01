@@ -18,6 +18,7 @@ from .paa import PAALookupFusion, PAATableConfig
 from .rkm import RKMv2, RKMConfig
 from .csa2_lite import CSA2Lite, CSA2Config
 from .paa_shared import SharedPAAProducer, SharedPAAReader
+from .paa_pq import AttnEngramPQ, PAAPQConfig
 
 QWEN_PATH = os.environ.get("GREYQWEN_BASE", "Qwen/Qwen3.5-0.8B-Base")
 
@@ -27,6 +28,10 @@ RKM_KW = dict(d_model=1024, n_heads=8, modes=4, rank=16, chunk=128,
 PAA_KW = dict(d_model=1024, n_heads=8, window=64, basis_slots=64, top_k=2,
               groups=4, fallback_threshold=0.5, recon_weight=1.0,
               internal_norm=True, use_rel_pos=True)
+# AttnEngram-PQ：head_dim=128，8 子空间 × 256 码（子维 16），每 token·head 19 B
+PAA_PQ_KW = dict(d_model=1024, n_heads=8, window=64, pq_subspaces=8, pq_codes=256,
+                 pq_stages=1, fallback_threshold=0.5, recon_weight=1.0,
+                 internal_norm=True, use_rel_pos=True)
 
 # Qwen3.5-0.8B: 3,7,11,15,19,23 为 full_attention；其余 18 层 linear_attention
 FULL_ATTN_LAYERS = [3, 7, 11, 15, 19, 23]
@@ -50,6 +55,9 @@ SPECS = {
     "paa6": {i: "paa" for i in FULL_ATTN_LAYERS},            # 换掉全部 6 个 full_attention
     "rkm3": {20: "rkm", 21: "rkm", 22: "rkm"},               # 换掉最后 3 个 linear_attention
     "mix4": {20: "rkm", 21: "rkm", 22: "rkm", 23: "paa"},    # 最后 4 层：RKMv2×3 + PAA×1
+    "paa1pq": {23: "paapq"},                                 # AttnEngram-PQ：只换最后一层
+    "paa3pq": {15: "paapq", 19: "paapq", 23: "paapq"},       # AttnEngram-PQ：3 层
+    "rkmpq": {21: "rkm", 22: "rkm", 23: "paapq"},            # RKMv2×2 + AttnEngram-PQ
 }
 
 
@@ -115,7 +123,8 @@ class ReplacedLayer(nn.Module):
 
 
 class PartialModel(nn.Module):
-    def __init__(self, src, spec, rkm_kw=None, paa_kw=None, dtype=torch.bfloat16):
+    def __init__(self, src, spec, rkm_kw=None, paa_kw=None, paa_pq_kw=None,
+                 dtype=torch.bfloat16):
         super().__init__()
         self.lm = src.model.language_model
         self.lm_head = src.lm_head
@@ -127,6 +136,9 @@ class PartialModel(nn.Module):
                 ok = old.block_type == "linear_attention"
             elif kind == "paa":
                 mixer = PAALookupFusion(PAATableConfig(**dict(paa_kw or PAA_KW)))
+                ok = old.block_type == "full_attention"
+            elif kind == "paapq":
+                mixer = AttnEngramPQ(PAAPQConfig(**dict(paa_pq_kw or PAA_PQ_KW)))
                 ok = old.block_type == "full_attention"
             elif kind == "csa2":
                 mixer = CSA2Lite(CSA2Config())
@@ -201,8 +213,9 @@ def state_bytes_analytic(spec, T: int, B: int = 1):
     替换层按 RKMv2 状态 / PAA 查表码 + 窗口。"""
     spec = parse_spec(spec) if not isinstance(spec, dict) else dict(spec)
     n_full_orig = sum(1 for i in FULL_ATTN_LAYERS
-                      if spec.get(i) not in ("paa", "paa_prod", "paa_read", "csa2"))
+                      if spec.get(i) not in ("paa", "paa_prod", "paa_read", "paapq", "csa2"))
     n_paa = sum(1 for i in range(24) if spec.get(i) in ("paa", "paa_prod"))
+    n_paapq = sum(1 for i in range(24) if spec.get(i) == "paapq")
     n_csa2 = sum(1 for i in range(24) if spec.get(i) == "csa2")          # 可在任意层
     n_lin_orig = sum(1 for i in LINEAR_LAYERS if spec.get(i) not in ("rkm", "csa2"))
     n_rkm = sum(1 for i in LINEAR_LAYERS if spec.get(i) == "rkm")
@@ -212,6 +225,9 @@ def state_bytes_analytic(spec, T: int, B: int = 1):
     H, W, dh = 8, PAA_KW["window"], PAA_KW["d_model"] // PAA_KW["n_heads"]
     codes = n_paa * max(0, T - W) * H * (25 + 2)
     win = n_paa * (2 * H * (W - 1) * dh * 4 + 2 * H * dh * 4)
+    pq_per_head = 2 * PAA_PQ_KW["pq_stages"] * PAA_PQ_KW["pq_subspaces"] + 3
+    codes += n_paapq * max(0, T - W) * H * pq_per_head
+    win += n_paapq * (2 * H * (W - 1) * dh * 4 + 2 * H * dh * 4)
     # CSA2-lite（bf16 记账）：窗口 KV + 压缩组 KV (G=T//4) + index keys
     G = T // 4
     csa2_win = n_csa2 * W * 2 * H * dh * 2
@@ -219,7 +235,7 @@ def state_bytes_analytic(spec, T: int, B: int = 1):
     total = gdn + kv + rkm + codes + win + csa2_win + csa2_comp
     return dict(gdn=gdn, kv=kv, rkm=rkm, paa_codes=codes, paa_window=win,
                 csa2_window=csa2_win, csa2_comp=csa2_comp,
-                total=total, n_paa=n_paa, n_rkm=n_rkm, n_csa2=n_csa2)
+                total=total, n_paa=n_paa, n_paapq=n_paapq, n_rkm=n_rkm, n_csa2=n_csa2)
 
 
 if __name__ == "__main__":

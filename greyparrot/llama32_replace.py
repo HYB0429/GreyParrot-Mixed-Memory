@@ -15,6 +15,7 @@ from torch import nn
 from .paa import PAALookupFusion, PAATableConfig
 from .rkm import RKMv2, RKMConfig
 from .paa_shared import SharedPAAProducer, SharedPAAReader
+from .paa_pq import AttnEngramPQ, PAAPQConfig
 
 LLAMA_PATH = os.environ.get("GREYLLAMA_BASE", "meta-llama/Llama-3.2-1B")
 N_LAYERS = 16
@@ -25,11 +26,17 @@ RKM_KW = dict(d_model=2048, n_heads=8, modes=4, rank=16, chunk=128,
 PAA_KW = dict(d_model=2048, n_heads=8, window=64, basis_slots=64, top_k=2,
               groups=4, fallback_threshold=0.5, recon_weight=1.0,
               internal_norm=True, use_rel_pos=True)
+# AttnEngram-PQ：head_dim=256，8 子空间 × 256 码（子维 32），每 token·head 19 B
+PAA_PQ_KW = dict(d_model=2048, n_heads=8, window=64, pq_subspaces=8, pq_codes=256,
+                 pq_stages=1, fallback_threshold=0.5, recon_weight=1.0,
+                 internal_norm=True, use_rel_pos=True)
 
 SPECS = {
     "paa1": {15: "paa"},                                  # 最后 1 层 → PAA 查表
     "paa2": {14: "paa", 15: "paa"},                        # 最后 2 层 → PAA
     "paa3": {13: "paa", 14: "paa", 15: "paa"},             # 最后 3 层 → PAA
+    "paa1pq": {15: "paapq"},                               # AttnEngram-PQ：最后 1 层
+    "rkmpq": {13: "rkm", 14: "rkm", 15: "paapq"},          # RKMv2×2 + AttnEngram-PQ
     "rkm2": {14: "rkm", 15: "rkm"},                        # 最后 2 层 → RKMv2
     "rkm3": {13: "rkm", 14: "rkm", 15: "rkm"},             # 最后 3 层 → RKMv2
     "mix3": {13: "rkm", 14: "rkm", 15: "paa"},             # RKM2 + PAA1（3 层）
@@ -92,7 +99,8 @@ class ReplacedLayer(nn.Module):
 
 
 class PartialModel(nn.Module):
-    def __init__(self, src, spec, rkm_kw=None, paa_kw=None, dtype=torch.bfloat16):
+    def __init__(self, src, spec, rkm_kw=None, paa_kw=None, paa_pq_kw=None,
+                 dtype=torch.bfloat16):
         super().__init__()
         self.lm = src.model                # LlamaModel
         self.lm_head = src.lm_head
@@ -103,6 +111,8 @@ class PartialModel(nn.Module):
                 mixer = RKMv2(RKMConfig(**dict(rkm_kw or RKM_KW)))
             elif kind == "paa":
                 mixer = PAALookupFusion(PAATableConfig(**dict(paa_kw or PAA_KW)))
+            elif kind == "paapq":
+                mixer = AttnEngramPQ(PAAPQConfig(**dict(paa_pq_kw or PAA_PQ_KW)))
             elif kind in ("paa_prod", "paa_read"):
                 cfg_p = PAATableConfig(**dict(paa_kw or PAA_KW))
                 mixer = SharedPAAProducer(cfg_p) if kind == "paa_prod" else SharedPAAReader(cfg_p)
@@ -167,14 +177,19 @@ def state_bytes_analytic(spec, T: int, B: int = 1):
     spec = parse_spec(spec) if not isinstance(spec, dict) else dict(spec)
     kinds = list(spec.values())
     n_paa = sum(1 for k in kinds if k in ("paa", "paa_prod"))
+    n_paapq = sum(1 for k in kinds if k == "paapq")
     n_rkm = sum(1 for k in kinds if k == "rkm")
-    n_orig = N_LAYERS - sum(1 for k in kinds if k in ("paa", "paa_prod", "paa_read", "rkm"))
+    n_orig = N_LAYERS - sum(1 for k in kinds if k in ("paa", "paa_prod", "paa_read", "paapq", "rkm"))
     kv = n_orig * T * 2048
     codes = n_paa * max(0, T - 64) * 8 * 27
     win = n_paa * (2 * 8 * 63 * 256 * 4 + 2 * 8 * 256 * 4)
+    pq_per_head = 2 * PAA_PQ_KW["pq_stages"] * PAA_PQ_KW["pq_subspaces"] + 3
+    codes += n_paapq * max(0, T - 64) * 8 * pq_per_head
+    win += n_paapq * (2 * 8 * 63 * 256 * 4 + 2 * 8 * 256 * 4)
     rkm = n_rkm * 32768
     return dict(kv=kv, paa_codes=codes, paa_window=win, rkm=rkm,
-                total=kv + codes + win + rkm, n_paa=n_paa, n_rkm=n_rkm, n_orig=n_orig)
+                total=kv + codes + win + rkm, n_paa=n_paa, n_paapq=n_paapq,
+                n_rkm=n_rkm, n_orig=n_orig)
 
 
 if __name__ == "__main__":

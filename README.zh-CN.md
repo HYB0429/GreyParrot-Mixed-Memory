@@ -40,6 +40,7 @@ GreyParrot layer (替换后的 token mixer)
 - **读出时直接查表**：`K̂ = Σ_j w_j · basis[idx_j]`，注意力 logits 用重建的 K̂ / V̂ 计算，与稠密缓存逐位等价（max|Δ| = 0）。
 - **精确回退**：重建误差 > 阈值时才把原始 k/v 存入稀疏 exact 池（训练后 4096 长度上 0%）。
 - **多层共享**：一个 producer 层写表，多个 reader 层共享同一份 KV 表（各自只带 q_proj + out）；实验上质量不掉点（CE 还略好），KV 按表数线性下降。
+- **PQ 编码变体（AttnEngram-PQ）**：`greyparrot/paa_pq.py` 把编码器换成乘积量化（K/V 各一套可学习码本，子空间最近邻，支持残差多阶段与 k-means 码本初始化）——每 token·每 head **19 B**（G=8, stages=1，比原版 27 B 少 30%），且重建误差更低；详见 [docs/PAA_PQ.md](docs/PAA_PQ.md)。
 
 ### 1.2 PAA（Pointer-Addressed Attention，指针寻址注意力 / 联想记忆）
 
@@ -121,6 +122,7 @@ h, aux = model(torch.tensor([[1, 2, 3, 4]]).cuda())   # hidden states（loss 用
 `weights/*.pt` = `torch.save({"step": 300, "mixers": {layer_idx: state_dict}, "spec": {layer_idx: "rkm"|"paa"|...}})`
 - `rkm` 层：`RKMv2`（`PAA`/RKM 见 `greyparrot/rkm.py`）
 - `paa` 层：`PAALookupFusion`（`greyparrot/paa.py`，即 PAA + AttnEngram）
+- `paapq` 层：`AttnEngramPQ`（`greyparrot/paa_pq.py`，乘积量化码本的 AttnEngram；spec `paa1pq` / `paa3pq` / `rkmpq`）
 - 载入后和原基座拼起来；未替换层全部保持预训练权重。
 
 ---
@@ -134,11 +136,13 @@ GreyParrot-Mixed-Memory/
 ├─ docs/
 │   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram 详情与公式
 │   ├─ PAA_Q.md                   # PAA-Q 码格式：27 → 8 / 6 / 2 B/head
+│   ├─ PAA_PQ.md                  # AttnEngram-PQ：乘积量化码本（19 B/head，可学习 + k-means）
 │   └─ RESULTS.md                 # 全部实验结果表
 ├─ greyparrot/
 │   ├─ paa.py                     # PAA = Pointer-Addressed Attention（AttnEngram 查表 KV）
 │   ├─ paa_shared.py              # 多层共享 AttnEngram 表（producer → reader）
 │   ├─ paa_q.py                   # PAA-Q：int8 槽位索引 + 单权重 fp16/fp8（+ K=1）码格式
+│   ├─ paa_pq.py                  # AttnEngram-PQ：乘积量化码本 + k-means 初始化 + 流式 step
 │   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2（chunk-parallel）
 │   ├─ csa2_lite.py               # 对照基线：CSA2-lite
 │   ├─ qwen35_replace.py          # Qwen3.5-0.8B 部分层替换（PartialModel、SPECS）
@@ -167,6 +171,7 @@ GreyParrot-Mixed-Memory/
 ## 6. Roadmap
 
 - [ ] 长训练收敛：Qwen 侧 rkm12/rkm18 × 900–3000 步；Llama 侧 paa1/paa3s/mix3 × 900/1500 步
+- [x] AttnEngram-PQ（乘积量化码本）：K/V 各一套可学习码本、残差多阶段、k-means 初始化；CPU 测试 7 项通过（编码互逆、因果、forward==step、全 exact 等价、梯度、字节账）；合成基准 8 B/向量误差 0.70 优于原版 12 B 的 0.93 —— 见 [docs/PAA_PQ.md](docs/PAA_PQ.md)
 - [x] PAA 码格式量化（PAA-Q）：int8 槽位索引 + 单权重 fp16/fp8 → 216 → **64 / 48 B/token/表**（8 头）。GPU 1.2M 1500+1500 复验：v2 valCE +0.001，rec 1.00/1.00/0.81/0.92；v3 valCE +0.010，rec 1.00×4；K=1（16 B）伤检索（rec 0.63–0.77）—— 见 [docs/PAA_Q.md](docs/PAA_Q.md)
 - [ ] PAA 码本 FP4 量化：继续压到 48 B/token/表 以下（fp4 权重 / 6-bit 索引打包），GPU 上复验 needle / CE
 - [ ] 跨层共享表 + 层内分组头索引共享（64 头方向）

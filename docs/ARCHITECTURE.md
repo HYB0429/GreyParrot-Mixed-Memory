@@ -63,6 +63,22 @@ logits = q · K̂ / √dh    与   q · k_window      拼接 → softmax → Σ 
 - KV 成本按**表的数量 k** 计（不按层数）：`k × 216 B/token`（8 头）+ 每表 4.96 MiB 窗口（d=5120, W=128）。
 - 实测（Qwen3.5-0.8B，共享 vs 独立，同层同训练）：CE 不掉反略好，needle 一致，可训参数 −34%/−42%。
 
+### 2.4 PQ 变体：AttnEngram-PQ（`greyparrot/paa_pq.py`）
+
+把 §2.1 的 top-k 软量化 basis 换成 **乘积量化（PQ）**（可选残差多阶段）：
+
+```
+G 个子空间：x_g ∈ R^(dh/G)，每个子空间一张码本 C_g ∈ R^(codes × dh/G)（K/V 各一套）
+idx_g = argmin_c ‖x_g − C_g[c]‖² ，rec_g = C_g[idx_g] ，无浮点权重
+stages>1 时对残差 R = x − Σ_{s'<s} rec^{(s')} 继续量化
+```
+
+- 码本可端到端学习，也可先 `fit_codebook(k, v)` 用 k-means 对齐激活分布（强烈建议）；
+- exact 回退语义不变（`err_K + err_V > τ` 时存原始 k/v 到稀疏池）；
+- 字节账：每 token·每 head（K/V 合算）= `2·stages·G + 3` B；G=8, stages=1 → **19 B**（原版 27 B）；
+- 支持整段 `forward` / 状态 `return_state` / `step` 流式；替换模型 spec：`paa1pq` / `paa3pq` / `rkmpq`；
+- 细节、测试与基准见 [PAA_PQ.md](PAA_PQ.md)。
+
 ## 3. PAA（Pointer-Addressed Attention，指针寻址注意力 / 联想记忆）
 
 PAA = **局部精确窗口 W** + **AttnEngram 指针查表** 共用一次 attention 读出：

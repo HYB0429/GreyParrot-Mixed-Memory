@@ -47,6 +47,10 @@ GreyParrot layer (replaced token mixer)
 - **Cross-layer sharing**: one producer layer writes the table; several reader layers share the same
   KV table (each carrying only `q_proj` + `out`). No quality loss (CE slightly better); KV scales with
   the number of *tables*, not layers.
+- **PQ codec variant (AttnEngram-PQ)**: `greyparrot/paa_pq.py` replaces the encoder with product
+  quantisation (learnable K/V codebooks, per-subspace nearest neighbour, optional residual stages and
+  k-means codebook init) — **19 B per token per head** (G=8, stages=1; −30% vs. the 27 B original)
+  with lower reconstruction error; see [docs/PAA_PQ.md](docs/PAA_PQ.md).
 
 ### 1.2 PAA (Pointer-Addressed Attention, associative memory)
 
@@ -161,6 +165,7 @@ Full runnable scripts: `examples/load_greyqwen35.py`, `examples/load_greyllama32
 `weights/*.pt` = `torch.save({"step": 300, "mixers": {layer_idx: state_dict}, "spec": {layer_idx: "rkm"|"paa"|...}})`
 - `rkm` layers: `RKMv2` (`greyparrot/rkm.py`)
 - `paa` layers: `PAALookupFusion` (`greyparrot/paa.py`, i.e. PAA + AttnEngram)
+- `paapq` layers: `AttnEngramPQ` (`greyparrot/paa_pq.py`, product-quantised AttnEngram; spec `paa1pq` / `paa3pq` / `rkmpq`)
 - Combine with the original base model; all non-replaced layers keep pretrained weights.
 
 ---
@@ -175,11 +180,13 @@ GreyParrot-Mixed-Memory/
 ├─ docs/
 │   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram details (Chinese)
 │   ├─ PAA_Q.md                   # PAA-Q code format: 27 → 8 / 6 / 2 B/head (Chinese)
+│   ├─ PAA_PQ.md                  # AttnEngram-PQ: product-quantised codebook (19 B/head, learnable + k-means)
 │   └─ RESULTS.md                 # all experimental tables (Chinese)
 ├─ greyparrot/
 │   ├─ paa.py                     # PAA = Pointer-Addressed Attention (AttnEngram lookup KV)
 │   ├─ paa_shared.py              # shared AttnEngram tables (producer → reader)
 │   ├─ paa_q.py                   # PAA-Q: int8 index + single fp16/fp8 weight (+ K=1) code format
+│   ├─ paa_pq.py                  # AttnEngram-PQ: product-quantised codebooks, k-means init, streaming step
 │   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2 (chunk-parallel)
 │   ├─ csa2_lite.py               # control baseline: CSA2-lite
 │   ├─ qwen35_replace.py          # Qwen3.5-0.8B partial replacement (PartialModel, SPECS)
