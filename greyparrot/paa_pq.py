@@ -271,7 +271,11 @@ class AttnEngramPQ(nn.Module):
                 "entries": int(C), "exact_entries": int(n_exact)}
 
     # ---------- 全序列 forward ----------
-    def forward(self, x, state=None, return_state=False, position_offset=0):
+    def forward(self, x, state=None, return_state=False, position_offset=0,
+                mem_kv=None):
+        """x (B,T,d)。mem_kv 可选 (mk, mv) 各 (B,H,T,dh)：每个位置一条
+        「静态记忆 KV 槽」，与窗口/码本 token 一起参与同一次 softmax
+        （AttnEngram 的 Engram 记忆注入通道；mk 会按 internal_norm 归一化）。"""
         B, T, d = x.shape
         H, dh, W = self.H, self.dh, self.cfg.window
         dev, dt = x.device, x.dtype
@@ -300,9 +304,20 @@ class AttnEngramPQ(nn.Module):
             logits = logits + torch.where(
                 mask_l, self.rel_bias[dist][None, None],
                 torch.zeros((), device=dev, dtype=dt))
-        att = torch.softmax(logits, dim=-1)
+        att_mem = None
+        if mem_kv is not None:
+            mk, mv = mem_kv
+            mk = self._norm(mk) if self.cfg.internal_norm else mk
+            lm = torch.einsum('bthd,bhtd->bht', q, mk).unsqueeze(-1)   # (B,H,T,1)
+            att = torch.softmax(torch.cat([logits, lm], dim=-1), dim=-1)
+            att_mem = att[..., T]                                      # (B,H,T)
+            att = att[..., :T]
+        else:
+            att = torch.softmax(logits, dim=-1)
         y = (torch.einsum('bhtj,bjhd->bthd', att.masked_fill(~mask_c, 0.0), vst)
              + torch.einsum('bhtj,bjhd->bthd', att.masked_fill(~mask_l, 0.0), v))
+        if att_mem is not None:
+            y = y + att_mem.transpose(1, 2).unsqueeze(-1) * mv.transpose(1, 2)
         out = self.out(y.reshape(B, T, d))
         self.last_aux_loss = self.cfg.recon_weight * err.mean()
 
@@ -345,7 +360,8 @@ class AttnEngramPQ(nn.Module):
         return out, st
 
     # ---------- 流式单 token step ----------
-    def step(self, x_t, state=None, position=0):
+    def step(self, x_t, state=None, position=0, mem_kv=None):
+        """单 token 步进；mem_kv 可选 (mk, mv) 各 (B,H,dh) 为当前位置的记忆槽。"""
         B = x_t.shape[0]
         H, dh, W = self.H, self.dh, self.cfg.window
         dev, dt = x_t.device, x_t.dtype
@@ -421,8 +437,17 @@ class AttnEngramPQ(nn.Module):
                 dists.append(self.rel_bias[idx].view(1, 1, -1).expand(B, H, -1))
             dists.append(self.rel_bias[0].view(1, 1, 1).expand(B, H, 1))
             logits = logits + torch.cat(dists, dim=2)
-        att = torch.softmax(logits, dim=-1)
-        y = torch.einsum('bhn,bhnd->bhd', att, vall).unsqueeze(1)
+        if mem_kv is not None:
+            mk, mv = mem_kv
+            mk = self._norm(mk) if self.cfg.internal_norm else mk
+            lm = torch.einsum('bhd,bhd->bh', q, mk).unsqueeze(-1)     # (B,H,1)
+            att = torch.softmax(torch.cat([logits, lm], dim=-1), dim=-1)
+            y = (torch.einsum('bhn,bhnd->bhd', att[..., :-1], vall)
+                 + att[..., -1:] * mv)
+        else:
+            att = torch.softmax(logits, dim=-1)
+            y = torch.einsum('bhn,bhnd->bhd', att, vall)
+        y = y.unsqueeze(1)
         out = self.out(y.reshape(B, 1, -1))
 
         # 3) 当前 token 进窗口，最旧 token 变为 pending

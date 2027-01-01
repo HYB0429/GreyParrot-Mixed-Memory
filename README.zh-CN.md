@@ -41,6 +41,8 @@ GreyParrot layer (替换后的 token mixer)
 - **精确回退**：重建误差 > 阈值时才把原始 k/v 存入稀疏 exact 池（训练后 4096 长度上 0%）。
 - **多层共享**：一个 producer 层写表，多个 reader 层共享同一份 KV 表（各自只带 q_proj + out）；实验上质量不掉点（CE 还略好），KV 按表数线性下降。
 - **PQ 编码变体（AttnEngram-PQ）**：`greyparrot/paa_pq.py` 把编码器换成乘积量化（K/V 各一套可学习码本，子空间最近邻，支持残差多阶段与 k-means 码本初始化）——每 token·每 head **19 B**（G=8, stages=1，比原版 27 B 少 30%），且重建误差更低；详见 [docs/PAA_PQ.md](docs/PAA_PQ.md)。
+- **DeepSeek Engram 侧（静态 N-gram 记忆）**：`greyparrot/engram.py` 忠实实现论文模块——词表压缩、素数表多头乘法-XOR 后缀 n-gram 哈希（层专属乘子、确定性、可预取）、多头嵌入表、上下文感知门控 `σ(RMSNorm(h)·RMSNorm(W_K e)/√d)`、共享 `W_V` / 分支独立 `W_K`（mHC 多分支）、深度可分离因果短卷积（`w=4`, dilation=N, 零初始化）以及论文的优化器分组（嵌入表 lr×5、无 weight decay）。
+- **AttnEngram-EA（Engram 化的 AttnEngram）**：`greyparrot/paa_engram.py` 把两种记忆放在一个模块里——静态 N-gram 查表（按 DeepSeek 原味走残差流，或投成「每位置一条 KV 槽」与窗口/码本一起进同一次 softmax）+ 动态 KV 码本（AttnEngram-PQ）；详见 [docs/ENGRAM.md](docs/ENGRAM.md)。
 
 ### 1.2 PAA（Pointer-Addressed Attention，指针寻址注意力 / 联想记忆）
 
@@ -123,6 +125,7 @@ h, aux = model(torch.tensor([[1, 2, 3, 4]]).cuda())   # hidden states（loss 用
 - `rkm` 层：`RKMv2`（`PAA`/RKM 见 `greyparrot/rkm.py`）
 - `paa` 层：`PAALookupFusion`（`greyparrot/paa.py`，即 PAA + AttnEngram）
 - `paapq` 层：`AttnEngramPQ`（`greyparrot/paa_pq.py`，乘积量化码本的 AttnEngram；spec `paa1pq` / `paa3pq` / `rkmpq`）
+- Engram 模块：`EngramBranch` / `CompressedVocab` / `NgramHasher`（`greyparrot/engram.py`）与 `AttnEngramEA`（`greyparrot/paa_engram.py`）；`AttnEngramPQ.forward/step` 增加可选的逐位置记忆槽 `mem_kv=(mk, mv)`（缺省 `None`，向后兼容）
 - 载入后和原基座拼起来；未替换层全部保持预训练权重。
 
 ---
@@ -137,12 +140,15 @@ GreyParrot-Mixed-Memory/
 │   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram 详情与公式
 │   ├─ PAA_Q.md                   # PAA-Q 码格式：27 → 8 / 6 / 2 B/head
 │   ├─ PAA_PQ.md                  # AttnEngram-PQ：乘积量化码本（19 B/head，可学习 + k-means）
+│   ├─ ENGRAM.md                  # DeepSeek Engram 忠实模块 + AttnEngram-EA（静态 N-gram + 动态 KV）
 │   └─ RESULTS.md                 # 全部实验结果表
 ├─ greyparrot/
 │   ├─ paa.py                     # PAA = Pointer-Addressed Attention（AttnEngram 查表 KV）
 │   ├─ paa_shared.py              # 多层共享 AttnEngram 表（producer → reader）
 │   ├─ paa_q.py                   # PAA-Q：int8 槽位索引 + 单权重 fp16/fp8（+ K=1）码格式
 │   ├─ paa_pq.py                  # AttnEngram-PQ：乘积量化码本 + k-means 初始化 + 流式 step
+│   ├─ engram.py                  # DeepSeek Engram：词表压缩 + n-gram 哈希 + 门控 + 短卷积
+│   ├─ paa_engram.py              # AttnEngram-EA：静态 N-gram + 动态 KV 码本（residual/attn/both）
 │   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2（chunk-parallel）
 │   ├─ csa2_lite.py               # 对照基线：CSA2-lite
 │   ├─ qwen35_replace.py          # Qwen3.5-0.8B 部分层替换（PartialModel、SPECS）
@@ -172,6 +178,7 @@ GreyParrot-Mixed-Memory/
 
 - [ ] 长训练收敛：Qwen 侧 rkm12/rkm18 × 900–3000 步；Llama 侧 paa1/paa3s/mix3 × 900/1500 步
 - [x] AttnEngram-PQ（乘积量化码本）：K/V 各一套可学习码本、残差多阶段、k-means 初始化；CPU 测试 7 项通过（编码互逆、因果、forward==step、全 exact 等价、梯度、字节账）；合成基准 8 B/向量误差 0.70 优于原版 12 B 的 0.93 —— 见 [docs/PAA_PQ.md](docs/PAA_PQ.md)
+- [x] DeepSeek Engram 忠实实现（`greyparrot/engram.py`）与 AttnEngram-EA（`greyparrot/paa_engram.py`）：词表压缩、多头 n-gram 哈希、上下文感知门控、共享 W_V 多分支、因果短卷积、预取接口、流式 step；CPU 测试 13 项通过（哈希与朴素实现逐项一致、forward==step、因果、梯度、参数分组）—— 见 [docs/ENGRAM.md](docs/ENGRAM.md)
 - [x] PAA 码格式量化（PAA-Q）：int8 槽位索引 + 单权重 fp16/fp8 → 216 → **64 / 48 B/token/表**（8 头）。GPU 1.2M 1500+1500 复验：v2 valCE +0.001，rec 1.00/1.00/0.81/0.92；v3 valCE +0.010，rec 1.00×4；K=1（16 B）伤检索（rec 0.63–0.77）—— 见 [docs/PAA_Q.md](docs/PAA_Q.md)
 - [ ] PAA 码本 FP4 量化：继续压到 48 B/token/表 以下（fp4 权重 / 6-bit 索引打包），GPU 上复验 needle / CE
 - [ ] 跨层共享表 + 层内分组头索引共享（64 头方向）

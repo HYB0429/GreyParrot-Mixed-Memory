@@ -79,6 +79,28 @@ stages>1 时对残差 R = x − Σ_{s'<s} rec^{(s')} 继续量化
 - 支持整段 `forward` / 状态 `return_state` / `step` 流式；替换模型 spec：`paa1pq` / `paa3pq` / `rkmpq`；
 - 细节、测试与基准见 [PAA_PQ.md](PAA_PQ.md)。
 
+### 2.5 Engram 化：DeepSeek Engram 静态 N-gram 记忆 + AttnEngram-EA（`engram.py` / `paa_engram.py`）
+
+DeepSeek Engram（arXiv:2601.07372）与 AttnEngram 是互补的两种记忆：
+
+| | DeepSeek Engram | AttnEngram |
+|---|---|---|
+| 记忆 | **静态**局部模式（实体、固定短语、n-gram） | **动态** in-context KV（窗口外的 token） |
+| 地址 | 确定性 n-gram 哈希（O(1)、可预取，表可放 host） | 学习码本指针（top-k / PQ 索引） |
+| 写入 | 不写（预训练大表） | 在线写入（逐 token 编码） |
+| 融合 | 层内残差：门控 → 短卷积 → 加回 hidden | 注意力内：重建 K/V 参与 softmax |
+
+- `engram.py`：`CompressedVocab`（词表规范化压缩）、`NgramHasher`（后缀 2..N 阶、每阶 K 头、
+  乘法-XOR、素数表、层专属奇乘子）、`MultiHeadEmbedding`、`EngramBranch`（上下文门控
+  `σ(RMSNorm(h)·RMSNorm(W_K e)/√d)`、共享 W_V / 分支独立 W_K、`ShortConv` 因果短卷积零初始化）、
+  `prefetch` 预取接口、`param_groups`（嵌入 lr×5 无 decay）、流式 `step`。
+- `paa_engram.py`：`AttnEngramEA` 组合静态 Engram 与 `AttnEngramPQ`：
+  - `static_mode="residual"`：`h = x + mean_m(engram_out)` 后做 AttnEngram 注意力；
+  - `static_mode="attn"`：记忆向量 `mem_t` 经 `mem_k/mem_v` 投成每位置一条 KV 槽，
+    加进同一 softmax（`AttnEngramPQ.forward/step(mem_kv=...)`）；
+  - `static_mode="both"`：两者同时。
+- 细节与测试见 [ENGRAM.md](ENGRAM.md)。
+
 ## 3. PAA（Pointer-Addressed Attention，指针寻址注意力 / 联想记忆）
 
 PAA = **局部精确窗口 W** + **AttnEngram 指针查表** 共用一次 attention 读出：

@@ -51,6 +51,16 @@ GreyParrot layer (replaced token mixer)
   quantisation (learnable K/V codebooks, per-subspace nearest neighbour, optional residual stages and
   k-means codebook init) — **19 B per token per head** (G=8, stages=1; −30% vs. the 27 B original)
   with lower reconstruction error; see [docs/PAA_PQ.md](docs/PAA_PQ.md).
+- **DeepSeek Engram side (static N-gram memory)**: `greyparrot/engram.py` implements the paper's
+  module faithfully — compressed vocab, multi-head multiplicative-XOR suffix n-gram hashing over
+  prime-sized tables (layer-specific multipliers, deterministic + prefetchable), multi-head embedding,
+  context-aware gate `σ(RMSNorm(h)·RMSNorm(W_K e)/√d)`, shared `W_V` / branch-specific `W_K` (mHC
+  branches), depthwise causal short conv (`w=4`, dilation=N, zero-init) and the paper's optimizer
+  grouping (embedding lr×5, no weight decay).
+- **AttnEngram-EA (Engram-augmented AttnEngram)**: `greyparrot/paa_engram.py` joins the two memory
+  kinds — static N-gram lookup (residual stream like DeepSeek Engram, or as a per-position KV slot
+  competing in the same attention softmax) + dynamic KV codebook (AttnEngram-PQ). See
+  [docs/ENGRAM.md](docs/ENGRAM.md).
 
 ### 1.2 PAA (Pointer-Addressed Attention, associative memory)
 
@@ -166,6 +176,9 @@ Full runnable scripts: `examples/load_greyqwen35.py`, `examples/load_greyllama32
 - `rkm` layers: `RKMv2` (`greyparrot/rkm.py`)
 - `paa` layers: `PAALookupFusion` (`greyparrot/paa.py`, i.e. PAA + AttnEngram)
 - `paapq` layers: `AttnEngramPQ` (`greyparrot/paa_pq.py`, product-quantised AttnEngram; spec `paa1pq` / `paa3pq` / `rkmpq`)
+- Engram modules: `EngramBranch` / `CompressedVocab` / `NgramHasher` (`greyparrot/engram.py`) and
+  `AttnEngramEA` (`greyparrot/paa_engram.py`); `AttnEngramPQ.forward/step` accept an optional
+  `mem_kv=(mk, mv)` per-position memory slot (backward compatible, `None` by default)
 - Combine with the original base model; all non-replaced layers keep pretrained weights.
 
 ---
@@ -181,12 +194,15 @@ GreyParrot-Mixed-Memory/
 │   ├─ ARCHITECTURE.md            # PAA / RKMv2 / AttnEngram details (Chinese)
 │   ├─ PAA_Q.md                   # PAA-Q code format: 27 → 8 / 6 / 2 B/head (Chinese)
 │   ├─ PAA_PQ.md                  # AttnEngram-PQ: product-quantised codebook (19 B/head, learnable + k-means)
+│   ├─ ENGRAM.md                  # DeepSeek Engram faithful module + AttnEngram-EA (static N-gram + dynamic KV)
 │   └─ RESULTS.md                 # all experimental tables (Chinese)
 ├─ greyparrot/
 │   ├─ paa.py                     # PAA = Pointer-Addressed Attention (AttnEngram lookup KV)
 │   ├─ paa_shared.py              # shared AttnEngram tables (producer → reader)
 │   ├─ paa_q.py                   # PAA-Q: int8 index + single fp16/fp8 weight (+ K=1) code format
 │   ├─ paa_pq.py                  # AttnEngram-PQ: product-quantised codebooks, k-means init, streaming step
+│   ├─ engram.py                  # DeepSeek Engram: compressed vocab, n-gram hash, gate, short conv
+│   ├─ paa_engram.py              # AttnEngram-EA: static N-gram + dynamic KV codebook (residual/attn/both)
 │   ├─ rkm.py                     # RKMv2 = Recurrent Key Memory v2 (chunk-parallel)
 │   ├─ csa2_lite.py               # control baseline: CSA2-lite
 │   ├─ qwen35_replace.py          # Qwen3.5-0.8B partial replacement (PartialModel, SPECS)
@@ -222,7 +238,7 @@ this repository is not affiliated with Alibaba or Meta.
 
 ## 7. Lineage & Related Work
 
-- **DeepSeek Engram** (arXiv:2601.07372) — direct origin of the lookup-table idea (conditional memory axis); PAA extends it from static n-gram memory to in-context KV
+- **DeepSeek Engram** (arXiv:2601.07372) — direct origin of the lookup-table idea (conditional memory axis); PAA extends it from static n-gram memory to in-context KV, and `engram.py` / `paa_engram.py` implement the paper's module and its combination with AttnEngram
 - **Memorizing Transformers** (ICLR 2022) / kNN-LM — non-parametric lookup memory over past KV
 - **DeepSeek CSA2** (arXiv:2609.19969, V4.1-Flash) — representative of the selection route; `csa2_lite.py` is our controlled re-implementation
 - **NSA / MoBA / DSA / MSA** — the parallel line of content-adaptive sparse attention
